@@ -20,16 +20,19 @@ Some fixes run a command. In these commands, `ipkvm-os-services` is the full pat
 
 ### Collect diagnostics on Linux
 
-On Linux, the service is a systemd user unit with the name `ipkvm-os-services`. To find the cause of a problem, run these commands and keep their output:
+On Linux, the service is a systemd user unit with the name `ipkvm-os-services`. A computer without systemd has no unit, and the program writes the log to a file. To find the cause of a problem, run these commands and keep their output:
 
 | Command | What it shows |
 |---|---|
-| `journalctl --user -u ipkvm-os-services -b --no-pager \| tail -n 300` | The last 300 lines of the log since the computer started. |
+| `journalctl --user -u ipkvm-os-services -b --no-pager \| tail -n 300` | With systemd: the last 300 lines of the log since the computer started. |
+| `tail -n 300 ~/.local/state/ipkvm-os-services/service.log` | Without systemd: the last 300 lines of the log. |
 | `echo $XDG_SESSION_TYPE; id; ls -l /dev/dri` | The session type (Wayland or X11), the groups of your account, and the access rights of the GPU device files. |
-| `vainfo 2>&1 \| grep -iE 'driver\|h264\|VideoProc'` | The VAAPI driver that loads, and if it has H.264 and video processing functions. |
-| `systemctl --user show-environment \| grep -E 'DISPLAY\|WAYLAND'` | The display variables that the service gets from the user session. |
+| `vainfo 2>&1 \| grep -iE 'driver\|h264\|VideoProc\|not found'` | The VAAPI driver that loads, and if it has H.264 and video processing functions. If `vainfo` is not installed, a line with `not found`. |
+| `systemctl --user show-environment \| grep -E 'DISPLAY\|WAYLAND'` | With systemd: the display variables that the service gets from the user session. |
 
-To restart the service, run `systemctl --user restart ipkvm-os-services`.
+To install `vainfo`, install the package `vainfo` on Debian and Ubuntu, or `libva-utils` on Fedora and Arch Linux.
+
+To restart the service with systemd, run `systemctl --user restart ipkvm-os-services`. Without systemd, run `~/.local/share/ipkvm-os-services/app/AppRun --install-service`.
 
 ## The service does not connect to the KVM
 
@@ -204,7 +207,7 @@ After this line, the log shows `Failed to created derived device context: -5`, `
 **Fix:**
 
 1. Run `vainfo`. If it shows an error and no list of profiles, the driver did not load.
-2. Install the VAAPI driver for the GPU. For Intel, install `intel-media-va-driver` or `intel-media-va-driver-non-free`. For AMD, install the Mesa VA drivers package of your distribution.
+2. Install the VAAPI driver for the GPU. For Intel, install `intel-media-va-driver` or `intel-media-va-driver-non-free`. For Intel GPUs older than Broadwell, for example Haswell, install `i965-va-driver` (`libva-intel-driver` on Arch Linux, and on Fedora from RPM Fusion). For AMD, install the Mesa VA drivers package of your distribution.
 3. Make sure that `LIBVA_DRIVER_NAME` is not set to a wrong value.
 4. Run `systemctl --user restart ipkvm-os-services`.
 
