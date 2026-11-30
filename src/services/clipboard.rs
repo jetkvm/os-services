@@ -8,7 +8,10 @@ use crate::protocol::{
     CLIPBOARD_MAX_TEXT,
 };
 use std::{
-    sync::{mpsc, Mutex, MutexGuard, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Mutex, MutexGuard, OnceLock,
+    },
     thread,
     time::Duration,
 };
@@ -23,9 +26,11 @@ const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 /// text lives only as long as the handle that set it. One thread owns the
 /// handle and serves every request until a call hangs and it is replaced.
 enum Request {
-    Probe(mpsc::Sender<bool>),
+    /// None when the clipboard does not open, else whether the handle has a
+    /// primary selection.
+    Probe(mpsc::Sender<Option<bool>>),
     /// A probe that logs nothing when the clipboard does not open.
-    Recheck(mpsc::Sender<bool>),
+    Recheck(mpsc::Sender<Option<bool>>),
     Get(mpsc::Sender<GetResult>),
     Set(String, mpsc::Sender<ClipboardStatus>),
 }
@@ -38,24 +43,76 @@ struct GetResult {
 
 static WORKER: OnceLock<Mutex<mpsc::Sender<Request>>> = OnceLock::new();
 
+/// A write also sets the primary selection: the capability this session
+/// registered with.
+static WRITES_PRIMARY: AtomicBool = AtomicBool::new(false);
+
 /// Advertises access only when the clipboard opens, so a guest without one
 /// (a Linux session whose compositor exposes no clipboard, say) sends no
 /// capability and the KVM keeps its keystroke and screen-text fallbacks.
-pub fn capabilities() -> ClipboardCapabilities {
-    advertised(call(Request::Probe, false))
+///
+/// On Linux no one shortcut pastes everywhere: a terminal takes Ctrl+V for
+/// a control character. Shift+Insert pastes in both, the primary selection
+/// in a terminal and the clipboard elsewhere, so for a KVM that takes the
+/// flag (`kvm_takes_primary`) a write sets both.
+pub fn capabilities(kvm_takes_primary: bool) -> ClipboardCapabilities {
+    advertised(call(Request::Probe, None), kvm_takes_primary)
 }
 
 /// `capabilities` for the probes that follow a failed start. It logs
 /// nothing when the clipboard does not open, so those probes stay quiet.
-pub fn recheck() -> ClipboardCapabilities {
-    advertised(try_call(Request::Recheck).unwrap_or(false))
+pub fn recheck(kvm_takes_primary: bool) -> ClipboardCapabilities {
+    advertised(try_call(Request::Recheck).flatten(), kvm_takes_primary)
 }
 
-fn advertised(available: bool) -> ClipboardCapabilities {
+/// The capabilities for a probe's answer. `write` sets the primary
+/// selection exactly when these capabilities say so.
+fn advertised(probe: Option<bool>, kvm_takes_primary: bool) -> ClipboardCapabilities {
+    let primary = kvm_takes_primary && probe == Some(true);
+    WRITES_PRIMARY.store(primary, Ordering::Release);
     ClipboardCapabilities {
-        read: available,
-        write: available,
+        read: probe.is_some(),
+        write: probe.is_some(),
+        primary,
         os: guest_os(),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+use linux::primary_supported;
+
+#[cfg(any(target_os = "macos", windows))]
+fn primary_supported() -> bool {
+    false
+}
+
+/// Sets the clipboard, and the primary selection when the session
+/// registered it. A KVM that pastes with Shift+Insert needs both, so a
+/// failed write of the primary selection answers Failed. The clipboard
+/// still takes the text, for a paste by hand.
+fn write(clipboard: &mut arboard::Clipboard, text: String) -> ClipboardStatus {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let primary = if WRITES_PRIMARY.load(Ordering::Acquire) {
+        use arboard::{LinuxClipboardKind, SetExtLinux};
+        clipboard
+            .set()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text(text.clone())
+    } else {
+        Ok(())
+    };
+    #[cfg(any(target_os = "macos", windows))]
+    let primary: Result<(), arboard::Error> = Ok(());
+    match (clipboard.set_text(text), primary) {
+        (Ok(()), Ok(())) => ClipboardStatus::Ok,
+        (Ok(()), Err(err)) => {
+            eprintln!("ipkvm-os-services: primary selection write failed: {err}");
+            ClipboardStatus::Failed
+        }
+        (Err(err), _) => {
+            eprintln!("ipkvm-os-services: clipboard write failed: {err}");
+            status_for(&err)
+        }
     }
 }
 
@@ -184,10 +241,17 @@ fn spawn() -> mpsc::Sender<Request> {
 
 fn serve(requests: mpsc::Receiver<Request>) {
     let mut clipboard: Option<arboard::Clipboard> = None;
+    // Whether that handle has a primary selection. The check can wait for
+    // the compositor for ever, so it runs here: a caller gives up after
+    // CALL_TIMEOUT and replaces this thread.
+    let mut primary = false;
     for request in requests {
         if clipboard.is_none() {
             clipboard = match arboard::Clipboard::new() {
-                Ok(handle) => Some(handle),
+                Ok(handle) => {
+                    primary = primary_supported();
+                    Some(handle)
+                }
                 Err(err) => {
                     if !matches!(request, Request::Recheck(_)) {
                         eprintln!("ipkvm-os-services: clipboard unavailable: {err}");
@@ -198,7 +262,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
         }
         match request {
             Request::Probe(reply) | Request::Recheck(reply) => {
-                let _ = reply.send(clipboard.is_some());
+                let _ = reply.send(clipboard.is_some().then_some(primary));
             }
             Request::Get(reply) => {
                 let result = match clipboard.as_mut() {
@@ -209,13 +273,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
             }
             Request::Set(text, reply) => {
                 let status = match clipboard.as_mut() {
-                    Some(handle) => match handle.set_text(text) {
-                        Ok(()) => ClipboardStatus::Ok,
-                        Err(err) => {
-                            eprintln!("ipkvm-os-services: clipboard write failed: {err}");
-                            status_for(&err)
-                        }
-                    },
+                    Some(handle) => write(handle, text),
                     None => ClipboardStatus::Unsupported,
                 };
                 let _ = reply.send(status);

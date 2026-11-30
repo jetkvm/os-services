@@ -167,6 +167,9 @@ pub struct ControlLink<'a> {
     deferred: VecDeque<ControlRecord>,
     /// The KVM answers the clipboard registration with its setting.
     clipboard_enabled: bool,
+    /// The KVM said at the session's start that it takes the
+    /// primary-selection flag in clipboard.capabilities.
+    clipboard_primary: bool,
     next_report: Instant,
     shutdown: &'a AtomicBool,
     /// The update package that completed; the session ends to install it.
@@ -194,6 +197,7 @@ impl<'a> ControlLink<'a> {
             sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
+            clipboard_primary: settings.clipboard_primary,
             next_report: Instant::now(),
             shutdown,
             staged,
@@ -307,7 +311,7 @@ impl<'a> ControlLink<'a> {
     /// still starting may not open its clipboard yet, so a failed probe is
     /// tried again later in the session instead of leaving it off.
     pub fn register_clipboard(&mut self, worker: &Worker) {
-        let capabilities = clipboard::capabilities();
+        let capabilities = clipboard::capabilities(self.clipboard_primary);
         if !capabilities.read {
             eprintln!("ipkvm-os-services: clipboard not available at session start; trying again");
             self.clipboard_retry.failed(Instant::now());
@@ -319,7 +323,7 @@ impl<'a> ControlLink<'a> {
     /// registers the clipboard again, so the retry never ends with a
     /// clipboard that is registered without read access.
     fn retry_clipboard(&mut self, worker: &Worker) {
-        let capabilities = clipboard::recheck();
+        let capabilities = clipboard::recheck(self.clipboard_primary);
         if capabilities.read {
             eprintln!("ipkvm-os-services: clipboard available now; registering it again");
             self.clipboard_retry = clipboard::Retry::default();
