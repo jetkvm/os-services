@@ -1,6 +1,6 @@
 # Install IP-KVM OS Services
 
-The service runs in the desktop session of the user who is signed in on the computer that the KVM is connected to. The operating system starts the service when that user signs in, and starts it again if it fails. You change all settings in the KVM's web UI. The service has no settings of its own. When the service sends no video, the KVM shows the video from its HDMI capture, and the clipboard, the terminal and file transfer still work.
+The service runs in the desktop session of the user who is signed in on the computer that the KVM is connected to. The operating system starts the service when that user signs in. If the service fails, it starts again after a few seconds. You change all settings in the KVM's web UI. The service has no settings of its own. When the service sends no video, the KVM shows the video from its HDMI capture, and the clipboard, the terminal and file transfer still work.
 
 ## Get the installer
 

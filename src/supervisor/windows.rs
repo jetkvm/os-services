@@ -13,10 +13,19 @@
 //!   WM_CLOSE to its windows, and ends the process about a second later.
 //!   Windows sends WM_ENDSESSION to every top-level window when the user
 //!   signs out or the computer shuts down.
+//!
+//! Task Scheduler does not start a program again that started and then
+//! failed: its restart setting covers only a program that does not start.
+//! So the process that the task starts is a keeper. It runs the sender as a
+//! child process and starts it again after a failure (see `keep`). The
+//! sender is in a job that ends it when the keeper exits (see `sender_job`).
 
 use std::{
     cell::RefCell,
-    io, ptr,
+    io,
+    os::windows::io::AsRawHandle,
+    process::{Child, Command, ExitStatus},
+    ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -35,14 +44,17 @@ use winapi::{
         accctrl::SE_KERNEL_OBJECT,
         aclapi::GetSecurityInfo,
         handleapi::CloseHandle,
+        jobapi2::{AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject},
         libloaderapi::GetModuleHandleW,
         processthreadsapi::{GetCurrentProcess, OpenProcessToken},
         securitybaseapi::{EqualSid, GetTokenInformation},
         synchapi::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject},
         winbase::{LocalFree, INFINITE, WAIT_OBJECT_0},
         winnt::{
-            TokenOwner, TokenUser, EVENT_MODIFY_STATE, HANDLE, OWNER_SECURITY_INFORMATION, PSID,
-            SYNCHRONIZE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+            JobObjectExtendedLimitInformation, TokenOwner, TokenUser, EVENT_MODIFY_STATE, HANDLE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+            OWNER_SECURITY_INFORMATION, PSID, SYNCHRONIZE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
         },
         winuser::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
@@ -60,6 +72,128 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 /// Windows may end the process once the answer returns, and waits 5 seconds
 /// for the answer before it tells the user that the program does not respond.
 const END_SESSION_WAIT: Duration = Duration::from_secs(3);
+/// The variable that a keeper sets for the sender that it starts. Its value
+/// is the process ID of the keeper.
+const KEPT: &str = "IPKVM_OS_SERVICES_KEEPER";
+/// The time between a failure of the sender and its next start, as
+/// RestartSec in the systemd unit.
+const RESTART_DELAY: Duration = Duration::from_secs(2);
+/// How often the keeper looks whether the sender has exited and whether it
+/// is asked to stop.
+const KEEPER_POLL: Duration = Duration::from_millis(100);
+
+/// Whether this `--run` process is the keeper: Task Scheduler or the user
+/// started it, not a keeper.
+pub fn keeper_needed() -> bool {
+    std::env::var_os(KEPT).is_none()
+}
+
+/// The ID of the process that the task runs for this sender: its keeper, or
+/// the sender itself when it has none. The task accepts a new start only
+/// after this process has exited.
+pub fn task_process_id() -> u32 {
+    std::env::var(KEPT)
+        .ok()
+        .and_then(|keeper| keeper.parse().ok())
+        .unwrap_or_else(std::process::id)
+}
+
+/// Keeps the sender running until it ends successfully or this process is
+/// asked to stop (see `keep_running`).
+pub fn keep() {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    watch_stop_requests(&shutdown);
+    let job = sender_job();
+    if let Err(error) = &job {
+        super::append_to_log(&format!(
+            "a service that does not stop can outlive its task: {error}"
+        ));
+    }
+    let start = || {
+        let sender = Command::new(std::env::current_exe()?)
+            .arg("--run")
+            .env(KEPT, std::process::id().to_string())
+            .spawn()?;
+        if let Ok(job) = &job {
+            unsafe { AssignProcessToJobObject(job.0, sender.as_raw_handle().cast()) };
+        }
+        Ok(sender)
+    };
+    keep_running(start, &shutdown, super::append_to_log);
+}
+
+/// A job that ends the sender when the keeper exits. Task Scheduler ends
+/// only the process that it started, so without the job a sender that does
+/// not stop would outlive the task and hold the program's file. The
+/// processes that the sender starts, such as the update script, are not in
+/// the job, and the job lets them leave the task's job as before.
+fn sender_job() -> io::Result<Handle> {
+    unsafe {
+        let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = Handle(job);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let set = SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            ptr::from_mut(&mut limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        );
+        if set == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
+/// Runs the sender, and runs it again RESTART_DELAY after each failure,
+/// until it ends successfully or `shutdown` is set. The sender ends
+/// successfully after a stop request, at a sign-out, and for an update,
+/// whose script starts the task again.
+fn keep_running(start: impl Fn() -> io::Result<Child>, shutdown: &AtomicBool, log: impl Fn(&str)) {
+    loop {
+        let ended = start().and_then(|sender| wait_for_sender(sender, shutdown));
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        match ended {
+            Ok(status) if status.success() => return,
+            Ok(status) => log(&format!("the service ended ({status}); it starts again")),
+            Err(error) => log(&format!("the service did not start: {error}")),
+        }
+        let restart = Instant::now() + RESTART_DELAY;
+        while Instant::now() < restart {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(KEEPER_POLL);
+        }
+    }
+}
+
+/// Waits until the sender ends. A stop request can reach the keeper alone,
+/// for example through its window, so the keeper passes the request on
+/// with the stop event.
+fn wait_for_sender(mut sender: Child, shutdown: &AtomicBool) -> io::Result<ExitStatus> {
+    let mut asked = false;
+    loop {
+        if let Some(status) = sender.try_wait()? {
+            return Ok(status);
+        }
+        if !asked && shutdown.load(Ordering::Relaxed) {
+            asked = true;
+            // Without the event, the sender ends with the task or the
+            // session, as it does without a keeper.
+            let _ = stop_event_name().and_then(|name| request_stop(&name));
+        }
+        thread::sleep(KEEPER_POLL);
+    }
+}
 
 /// A kernel handle that closes when dropped.
 struct Handle(HANDLE);
@@ -371,6 +505,73 @@ mod tests {
             "Local\\ipkvm-os-services-test-{}",
             std::process::id()
         ))
+    }
+
+    /// A stand-in for the sender: `cmd` ends with this exit code.
+    fn exits_with(code: u32) -> Command {
+        let mut sender = Command::new("cmd");
+        sender.args(["/c", &format!("exit {code}")]);
+        sender
+    }
+
+    #[test]
+    fn the_keeper_starts_a_failed_sender_again_until_one_ends_successfully() {
+        let starts = std::cell::Cell::new(0);
+        let lines = RefCell::new(Vec::new());
+        let began = Instant::now();
+        keep_running(
+            || {
+                starts.set(starts.get() + 1);
+                exits_with(if starts.get() == 1 { 5 } else { 0 }).spawn()
+            },
+            &AtomicBool::new(false),
+            |line| lines.borrow_mut().push(line.to_owned()),
+        );
+        assert_eq!(starts.get(), 2);
+        assert!(began.elapsed() >= RESTART_DELAY);
+        assert_eq!(
+            *lines.borrow(),
+            ["the service ended (exit code: 5); it starts again"]
+        );
+    }
+
+    #[test]
+    fn a_sender_that_does_not_stop_ends_when_the_keeper_lets_go_of_the_job() {
+        // A stand-in for a sender that does not stop: it runs for a minute.
+        let mut sender = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = sender_job().unwrap();
+        let assigned = unsafe { AssignProcessToJobObject(job.0, sender.as_raw_handle().cast()) };
+        assert_ne!(assigned, 0, "{}", io::Error::last_os_error());
+        assert!(sender.try_wait().unwrap().is_none(), "the sender runs");
+
+        // Windows closes the handle when the keeper exits.
+        let let_go = Instant::now();
+        drop(job);
+        // Windows ends the sender with exit code 0, so only the time shows
+        // that the job ended it and not the minute.
+        sender.wait().unwrap();
+        assert!(let_go.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_stop_request_after_a_failure_ends_the_keeper_without_a_new_start() {
+        let starts = std::cell::Cell::new(0);
+        let shutdown = AtomicBool::new(false);
+        keep_running(
+            || {
+                starts.set(starts.get() + 1);
+                // A second start would be the defect; it ends the keeper,
+                // so that the test fails and does not run for ever.
+                exits_with(if starts.get() == 1 { 5 } else { 0 }).spawn()
+            },
+            &shutdown,
+            |_| shutdown.store(true, Ordering::Relaxed),
+        );
+        assert_eq!(starts.get(), 1);
     }
 
     #[test]

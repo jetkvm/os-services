@@ -3,7 +3,9 @@
 //! a launchd agent on macOS, and a scheduled task on Windows. The OS owns
 //! startup, restart and logs; the KVM owns every streaming and access
 //! setting. A Linux computer without systemd has no such service manager,
-//! and `keeper` does those jobs there.
+//! and `keeper` does those jobs there. Task Scheduler does not start a
+//! failed program again, so on Windows the sender's own program does that
+//! job (see `windows::keep`).
 //!
 //! The OS starts the sender with `--run`. Without arguments, the sender is
 //! the app a user opens from a file manager, shortcut or menu: it registers
@@ -584,6 +586,23 @@ pub fn open_log() -> Result<(), Box<dyn Error>> {
     let log = point_streams_at(&path)?;
     lock_logs().current = Some(log);
     Ok(())
+}
+
+/// Appends one line to the service log, and holds the log open only for
+/// that time. The keeper writes with this: a log that it held open would be
+/// in the way when the sender starts the log again (see
+/// `start_log_again_if_large`). A line that cannot be written is lost.
+#[cfg(windows)]
+pub fn append_to_log(line: &str) {
+    use std::io::Write;
+    let Ok(path) = log_path() else { return };
+    if let Ok(mut log) = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(log, "ipkvm-os-services: {line}");
+    }
 }
 
 /// The handles of the log that the streams write to and of the log before
