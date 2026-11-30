@@ -110,8 +110,8 @@ pub fn opens() -> bool {
     try_call(Request::Recheck).unwrap_or(false)
 }
 
-/// The waits, in seconds, between the probes that follow a failed probe at
-/// the session's start. A desktop that is still starting opens its
+/// The wait, in seconds, before each of the ten probes that follow a failed
+/// probe at the session's start. A desktop that is still starting opens its
 /// clipboard a few seconds later, so the first waits are short. Each probe
 /// that times out stalls the session for CALL_TIMEOUT and leaves a stuck
 /// thread, so the waits grow and the probes stop after about six minutes.
@@ -342,28 +342,36 @@ mod tests {
     }
 
     #[test]
-    fn probes_again_with_growing_waits_until_the_last() {
+    fn probes_ten_more_times_over_six_minutes_after_a_failed_start() {
+        // The control loop asks whether a probe is due on each pass; here
+        // every pass is 100 ms apart and every probe fails.
         let start = std::time::Instant::now();
         let mut retry = Retry::default();
         assert!(!retry.due(start));
-        assert!(retry.failed(start));
-        assert!(!retry.due(start + Duration::from_millis(1999)));
-        assert!(retry.due(start + Duration::from_secs(2)));
-
-        // Each failed probe waits longer than the one before, up to a limit.
-        let mut now = start + Duration::from_secs(2);
-        let mut last_wait = Duration::ZERO;
-        while retry.failed(now) {
-            let wait = (1..=120)
-                .map(Duration::from_secs)
-                .find(|&wait| retry.due(now + wait))
-                .expect("a probe is due within two minutes");
-            assert!(wait >= last_wait);
-            last_wait = wait;
-            now += wait;
+        retry.failed(start);
+        let mut probes = vec![Duration::ZERO];
+        let mut stopped = 0;
+        let mut elapsed = Duration::ZERO;
+        while elapsed < Duration::from_secs(60 * 60) {
+            elapsed += Duration::from_millis(100);
+            if retry.due(start + elapsed) {
+                probes.push(elapsed);
+                if !retry.failed(start + elapsed) {
+                    stopped += 1;
+                }
+            }
         }
-        assert!(now - start < Duration::from_secs(10 * 60));
-        assert!(!retry.due(now + Duration::from_secs(24 * 60 * 60)));
+
+        // The probe at the session's start and ten more, the last 362 s
+        // after the first; the retry stops once.
+        assert_eq!(probes.len(), 11);
+        assert_eq!(probes[1], Duration::from_secs(2));
+        assert_eq!(probes[10], Duration::from_secs(362));
+        assert_eq!(stopped, 1);
+        // A desktop that starts slowly gets short waits first; later waits
+        // are never shorter than the one before.
+        let waits: Vec<_> = probes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(waits.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
     #[test]
