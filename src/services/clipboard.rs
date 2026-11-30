@@ -26,9 +26,11 @@ const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 /// text lives only as long as the handle that set it. One thread owns the
 /// handle and serves every request until a call hangs and it is replaced.
 enum Request {
-    Probe(mpsc::Sender<bool>),
+    /// None when the clipboard does not open, else whether the handle has a
+    /// primary selection.
+    Probe(mpsc::Sender<Option<bool>>),
     /// A probe that logs nothing when the clipboard does not open.
-    Recheck(mpsc::Sender<bool>),
+    Recheck(mpsc::Sender<Option<bool>>),
     Get(mpsc::Sender<GetResult>),
     Set(String, mpsc::Sender<ClipboardStatus>),
 }
@@ -54,24 +56,21 @@ static WRITES_PRIMARY: AtomicBool = AtomicBool::new(false);
 /// in a terminal and the clipboard elsewhere, so for a KVM that takes the
 /// flag (`kvm_takes_primary`) a write sets both.
 pub fn capabilities(kvm_takes_primary: bool) -> ClipboardCapabilities {
-    advertised(call(Request::Probe, false), kvm_takes_primary)
+    advertised(call(Request::Probe, None), kvm_takes_primary)
 }
 
 /// `capabilities` for the probes that follow a failed start. It logs
 /// nothing when the clipboard does not open, so those probes stay quiet.
 pub fn recheck(kvm_takes_primary: bool) -> ClipboardCapabilities {
-    advertised(
-        try_call(Request::Recheck).unwrap_or(false),
-        kvm_takes_primary,
-    )
+    advertised(try_call(Request::Recheck).flatten(), kvm_takes_primary)
 }
 
-fn advertised(available: bool, kvm_takes_primary: bool) -> ClipboardCapabilities {
-    let primary = available && kvm_takes_primary && primary_supported();
+fn advertised(probe: Option<bool>, kvm_takes_primary: bool) -> ClipboardCapabilities {
+    let primary = kvm_takes_primary && probe == Some(true);
     WRITES_PRIMARY.store(primary, Ordering::Release);
     ClipboardCapabilities {
-        read: available,
-        write: available,
+        read: probe.is_some(),
+        write: probe.is_some(),
         primary,
         os: guest_os(),
     }
@@ -226,10 +225,16 @@ fn spawn() -> mpsc::Sender<Request> {
 
 fn serve(requests: mpsc::Receiver<Request>) {
     let mut clipboard: Option<arboard::Clipboard> = None;
+    // Whether that handle has a primary selection. The check talks to the
+    // compositor, so it runs here, within the caller's time limit.
+    let mut primary = false;
     for request in requests {
         if clipboard.is_none() {
             clipboard = match arboard::Clipboard::new() {
-                Ok(handle) => Some(handle),
+                Ok(handle) => {
+                    primary = primary_supported();
+                    Some(handle)
+                }
                 Err(err) => {
                     if !matches!(request, Request::Recheck(_)) {
                         eprintln!("ipkvm-os-services: clipboard unavailable: {err}");
@@ -240,7 +245,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
         }
         match request {
             Request::Probe(reply) | Request::Recheck(reply) => {
-                let _ = reply.send(clipboard.is_some());
+                let _ = reply.send(clipboard.is_some().then_some(primary));
             }
             Request::Get(reply) => {
                 let result = match clipboard.as_mut() {

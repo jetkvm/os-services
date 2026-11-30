@@ -59,9 +59,9 @@ pub fn concealed() -> Result<Checked, Box<dyn Error>> {
     })
 }
 
-/// Whether the backend that arboard writes to has a primary selection: X11
+/// Whether the backend that arboard opens now has a primary selection: X11
 /// always has one, and Wayland data control has one when the compositor
-/// offers it.
+/// offers it. The check waits for the compositor without a time limit.
 pub fn primary_supported() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_none()
         || !matches!(utils::is_primary_selection_supported(), Ok(false))
