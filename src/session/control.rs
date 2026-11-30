@@ -315,14 +315,15 @@ impl<'a> ControlLink<'a> {
         worker.register(crate::protocol::Registration::Clipboard(capabilities));
     }
 
-    /// One probe of the retry; the clipboard registers again when it opens.
+    /// One probe of the retry. When it finds read access, its own result
+    /// registers the clipboard again, so the retry never ends with a
+    /// clipboard that is registered without read access.
     fn retry_clipboard(&mut self, worker: &Worker) {
-        if clipboard::opens() {
+        let capabilities = clipboard::recheck();
+        if capabilities.read {
             eprintln!("ipkvm-os-services: clipboard available now; registering it again");
             self.clipboard_retry = clipboard::Retry::default();
-            worker.register(crate::protocol::Registration::Clipboard(
-                clipboard::capabilities(),
-            ));
+            worker.register(crate::protocol::Registration::Clipboard(capabilities));
         } else if !self.clipboard_retry.failed(Instant::now()) {
             eprintln!("ipkvm-os-services: clipboard still not available; stopped trying");
         }

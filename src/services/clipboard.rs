@@ -42,7 +42,16 @@ static WORKER: OnceLock<Mutex<mpsc::Sender<Request>>> = OnceLock::new();
 /// (a Linux session whose compositor exposes no clipboard, say) sends no
 /// capability and the KVM keeps its keystroke and screen-text fallbacks.
 pub fn capabilities() -> ClipboardCapabilities {
-    let available = call(Request::Probe, false);
+    advertised(call(Request::Probe, false))
+}
+
+/// `capabilities` for the probes that follow a failed start. It logs
+/// nothing when the clipboard does not open, so those probes stay quiet.
+pub fn recheck() -> ClipboardCapabilities {
+    advertised(try_call(Request::Recheck).unwrap_or(false))
+}
+
+fn advertised(available: bool) -> ClipboardCapabilities {
     ClipboardCapabilities {
         read: available,
         write: available,
@@ -102,12 +111,6 @@ pub fn answer(record: &ControlRecord, enabled: bool) -> Option<ClipboardReply> {
 /// itself is never logged.
 fn log_answer(direction: &str, status: ClipboardStatus, bytes: usize) {
     eprintln!("ipkvm-os-services: clipboard {direction} status={status:?} bytes={bytes}");
-}
-
-/// Whether the clipboard opens now. Unlike `capabilities`, it logs nothing,
-/// so the probes that follow a failed start stay quiet.
-pub fn opens() -> bool {
-    try_call(Request::Recheck).unwrap_or(false)
 }
 
 /// The wait, in seconds, before each of the ten probes that follow a failed
