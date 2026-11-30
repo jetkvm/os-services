@@ -24,6 +24,8 @@ const CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 /// handle and serves every request until a call hangs and it is replaced.
 enum Request {
     Probe(mpsc::Sender<bool>),
+    /// A probe that logs nothing when the clipboard does not open.
+    Recheck(mpsc::Sender<bool>),
     Get(mpsc::Sender<GetResult>),
     Set(String, mpsc::Sender<ClipboardStatus>),
 }
@@ -40,7 +42,16 @@ static WORKER: OnceLock<Mutex<mpsc::Sender<Request>>> = OnceLock::new();
 /// (a Linux session whose compositor exposes no clipboard, say) sends no
 /// capability and the KVM keeps its keystroke and screen-text fallbacks.
 pub fn capabilities() -> ClipboardCapabilities {
-    let available = call(Request::Probe, false);
+    advertised(call(Request::Probe, false))
+}
+
+/// `capabilities` for the probes that follow a failed start. It logs
+/// nothing when the clipboard does not open, so those probes stay quiet.
+pub fn recheck() -> ClipboardCapabilities {
+    advertised(try_call(Request::Recheck).unwrap_or(false))
+}
+
+fn advertised(available: bool) -> ClipboardCapabilities {
     ClipboardCapabilities {
         read: available,
         write: available,
@@ -69,6 +80,7 @@ pub fn answer(record: &ControlRecord, enabled: bool) -> Option<ClipboardReply> {
             } else {
                 without_text(ClipboardStatus::Unsupported)
             };
+            log_answer("get", result.status, result.text.len());
             Some(ClipboardReply::Content {
                 request_id: *request_id,
                 status: result.status,
@@ -76,18 +88,58 @@ pub fn answer(record: &ControlRecord, enabled: bool) -> Option<ClipboardReply> {
                 text: result.text,
             })
         }
-        ControlRecord::ClipboardSet { request_id, text } => Some(ClipboardReply::Status {
-            request_id: *request_id,
-            status: if enabled {
+        ControlRecord::ClipboardSet { request_id, text } => {
+            let status = if enabled {
                 call(
                     |reply| Request::Set(text.clone(), reply),
                     ClipboardStatus::Failed,
                 )
             } else {
                 ClipboardStatus::Unsupported
-            },
-        }),
+            };
+            log_answer("set", status, text.len());
+            Some(ClipboardReply::Status {
+                request_id: *request_id,
+                status,
+            })
+        }
         _ => None,
+    }
+}
+
+/// The log shows whether a copy or a paste reached the sender. The text
+/// itself is never logged.
+fn log_answer(direction: &str, status: ClipboardStatus, bytes: usize) {
+    eprintln!("ipkvm-os-services: clipboard {direction} status={status:?} bytes={bytes}");
+}
+
+/// The wait, in seconds, before each of the ten probes that follow a failed
+/// probe at the session's start. A desktop that is still starting opens its
+/// clipboard a few seconds later, so the first waits are short. Each probe
+/// that times out stalls the session for CALL_TIMEOUT and leaves a stuck
+/// thread, so the waits grow and the probes stop after about six minutes.
+const RETRY_WAITS: [u64; 10] = [2, 4, 8, 16, 32, 60, 60, 60, 60, 60];
+
+/// When to probe again for a clipboard that did not open at the session's
+/// start. The default has no probe due.
+#[derive(Default)]
+pub struct Retry {
+    next: Option<std::time::Instant>,
+    failed: usize,
+}
+
+impl Retry {
+    pub fn due(&self, now: std::time::Instant) -> bool {
+        self.next.is_some_and(|next| now >= next)
+    }
+
+    /// Records a failed probe at `now`; false when no probe follows.
+    pub fn failed(&mut self, now: std::time::Instant) -> bool {
+        self.next = RETRY_WAITS
+            .get(self.failed)
+            .map(|&wait| now + Duration::from_secs(wait));
+        self.failed += 1;
+        self.next.is_some()
     }
 }
 
@@ -95,15 +147,22 @@ pub fn answer(record: &ControlRecord, enabled: bool) -> Option<ClipboardReply> {
 /// arrives in time, replacing the worker so the next request starts clean.
 /// A worker that died takes the same path: its reply channel closes at once.
 fn call<T>(request: impl FnOnce(mpsc::Sender<T>) -> Request, fallback: T) -> T {
+    try_call(request).unwrap_or_else(|| {
+        eprintln!("ipkvm-os-services: clipboard worker did not answer; replacing it");
+        fallback
+    })
+}
+
+/// `call` without the log line: None when no answer arrives in time.
+fn try_call<T>(request: impl FnOnce(mpsc::Sender<T>) -> Request) -> Option<T> {
     let worker = WORKER.get_or_init(|| Mutex::new(spawn()));
     let (reply, result) = mpsc::channel();
     let _ = lock(worker).send(request(reply));
     match result.recv_timeout(CALL_TIMEOUT) {
-        Ok(value) => value,
+        Ok(value) => Some(value),
         Err(_) => {
-            eprintln!("ipkvm-os-services: clipboard worker did not answer; replacing it");
             *lock(worker) = spawn();
-            fallback
+            None
         }
     }
 }
@@ -130,13 +189,15 @@ fn serve(requests: mpsc::Receiver<Request>) {
             clipboard = match arboard::Clipboard::new() {
                 Ok(handle) => Some(handle),
                 Err(err) => {
-                    eprintln!("ipkvm-os-services: clipboard unavailable: {err}");
+                    if !matches!(request, Request::Recheck(_)) {
+                        eprintln!("ipkvm-os-services: clipboard unavailable: {err}");
+                    }
                     None
                 }
             };
         }
         match request {
-            Request::Probe(reply) => {
+            Request::Probe(reply) | Request::Recheck(reply) => {
                 let _ = reply.send(clipboard.is_some());
             }
             Request::Get(reply) => {
@@ -281,6 +342,39 @@ mod tests {
         let (kept, truncated) = truncate("short".to_owned());
         assert!(!truncated);
         assert_eq!(kept, "short");
+    }
+
+    #[test]
+    fn probes_ten_more_times_over_six_minutes_after_a_failed_start() {
+        // The control loop asks whether a probe is due on each pass; here
+        // every pass is 100 ms apart and every probe fails.
+        let start = std::time::Instant::now();
+        let mut retry = Retry::default();
+        assert!(!retry.due(start));
+        retry.failed(start);
+        let mut probes = vec![Duration::ZERO];
+        let mut stopped = 0;
+        let mut elapsed = Duration::ZERO;
+        while elapsed < Duration::from_secs(60 * 60) {
+            elapsed += Duration::from_millis(100);
+            if retry.due(start + elapsed) {
+                probes.push(elapsed);
+                if !retry.failed(start + elapsed) {
+                    stopped += 1;
+                }
+            }
+        }
+
+        // The probe at the session's start and ten more, the last 362 s
+        // after the first; the retry stops once.
+        assert_eq!(probes.len(), 11);
+        assert_eq!(probes[1], Duration::from_secs(2));
+        assert_eq!(probes[10], Duration::from_secs(362));
+        assert_eq!(stopped, 1);
+        // A desktop that starts slowly gets short waits first; later waits
+        // are never shorter than the one before.
+        let waits: Vec<_> = probes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(waits.windows(2).all(|pair| pair[1] >= pair[0]));
     }
 
     #[test]
