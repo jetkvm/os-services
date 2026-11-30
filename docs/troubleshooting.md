@@ -207,7 +207,7 @@ After this line, the log shows `Failed to created derived device context: -5`, `
 **Fix:**
 
 1. Run `vainfo`. If it shows an error and no list of profiles, the driver did not load.
-2. Install the VAAPI driver for the GPU. For Intel, install `intel-media-va-driver` or `intel-media-va-driver-non-free` (`intel-media-driver` on Arch Linux). For Intel GPUs older than Broadwell, for example Haswell, install `i965-va-driver` (`libva-intel-driver` on Arch Linux, and on Fedora from RPM Fusion). For AMD, install the Mesa VA drivers package of your distribution.
+2. Install the VAAPI driver for the GPU. For Intel, install `intel-media-va-driver` or `intel-media-va-driver-non-free` (`intel-media-driver` on Arch Linux, `libva-intel-media-driver` on Fedora). For Intel GPUs older than Broadwell, for example Haswell, install `i965-va-driver` (`libva-intel-driver` on Arch Linux, and on Fedora from RPM Fusion). For AMD, install the Mesa VA drivers package of your distribution.
 3. Make sure that `LIBVA_DRIVER_NAME` is not set to a wrong value.
 4. Run `systemctl --user restart ipkvm-os-services`.
 
