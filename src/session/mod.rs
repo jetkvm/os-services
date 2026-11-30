@@ -28,6 +28,11 @@ use worker::Worker;
 pub const CONTROL_POLL: Duration = Duration::from_millis(50);
 /// How often the capture probes run while video is unregistered.
 const CAPTURE_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+/// The longest wait between probes that fail for the same reason. Each
+/// probe that builds the pipeline writes the libraries' own lines to the
+/// log, so a failure that stays, such as a missing driver, must not write
+/// them every CAPTURE_PROBE_INTERVAL.
+const CAPTURE_PROBE_INTERVAL_MAX: Duration = Duration::from_secs(30);
 /// How long video stays withdrawn after a capture or encode failure. A
 /// display that does not come back, or an encoder that does not open, must
 /// not make the KVM re-plug its display at every probe.
@@ -222,15 +227,17 @@ fn withdraw_video(
 }
 
 /// Serves the session until the capture probes pass; None when the session
-/// is asked to stop. The probes run every CAPTURE_PROBE_INTERVAL, and only
-/// while the display they need is present.
+/// is asked to stop. The checks before a probe run every
+/// CAPTURE_PROBE_INTERVAL, and a probe runs only while they pass. While a
+/// probe that ran fails for the same reason again, the wait for the next
+/// probe doubles up to CAPTURE_PROBE_INTERVAL_MAX.
 fn wait_for_capture(
     first_probe: Duration,
     paused: Option<&PausedDisplay>,
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<CaptureBackend>, Box<dyn Error>> {
-    let mut next_probe = Instant::now() + first_probe;
+    let mut schedule = ProbeSchedule::new(Instant::now(), first_probe);
     let mut last_reason = None;
     let mut probe = Probe::default();
     loop {
@@ -246,19 +253,24 @@ fn wait_for_capture(
             probe.join();
             return Err(err);
         }
-        let result = match probe.result() {
-            Some(result) => Some(result),
-            None if probe.running() || Instant::now() < next_probe => continue,
-            None if !capture_display_present(paused, link)? => None,
+        // Only a probe that ran wrote to the log; the checks before it
+        // are silent, and what they wait for (a display, a permission the
+        // user grants) must start video soon after it changes.
+        let (result, probed) = match probe.result() {
+            Some(result) => (Some(result), true),
+            None if probe.running() || !schedule.check_due(Instant::now()) => continue,
+            None if !capture_display_present(paused, link)? => (None, false),
             None => match capture_allowed() {
                 Ok(()) => {
-                    probe.start();
+                    if schedule.checks_passed(Instant::now()) {
+                        probe.start();
+                    }
                     continue;
                 }
-                Err(reason) => Some(Err(reason)),
+                Err(reason) => (Some(Err(reason)), false),
             },
         };
-        match result {
+        let same_failure = match result {
             Some(Ok(found)) => return Ok(Some(found)),
             Some(Err(reason)) if last_reason != Some(reason) => {
                 eprintln!("ipkvm-os-services: video not available: {reason}");
@@ -267,10 +279,59 @@ fn wait_for_capture(
                     video::missing_encoder::tell_once();
                 }
                 last_reason = Some(reason);
+                false
             }
-            _ => {}
+            Some(Err(_)) => probed,
+            None => false,
+        };
+        schedule.failed(Instant::now(), same_failure);
+    }
+}
+
+/// When the checks before a probe and the probe itself run next. The checks
+/// write nothing to the log, so they keep CAPTURE_PROBE_INTERVAL. Only the
+/// probe waits longer while it fails for the same reason.
+struct ProbeSchedule {
+    interval: Duration,
+    next_check: Instant,
+    next_probe: Instant,
+}
+
+impl ProbeSchedule {
+    fn new(now: Instant, first_probe: Duration) -> Self {
+        Self {
+            interval: CAPTURE_PROBE_INTERVAL,
+            next_check: now + first_probe,
+            next_probe: now + first_probe,
         }
-        next_probe = Instant::now() + CAPTURE_PROBE_INTERVAL;
+    }
+
+    fn check_due(&self, now: Instant) -> bool {
+        now >= self.next_check
+    }
+
+    /// Whether the probe may start now that the checks passed. When it may
+    /// not, the checks run again after CAPTURE_PROBE_INTERVAL.
+    fn checks_passed(&mut self, now: Instant) -> bool {
+        if now >= self.next_probe {
+            return true;
+        }
+        self.next_check = now + CAPTURE_PROBE_INTERVAL;
+        false
+    }
+
+    /// Plans the next round after video did not start. `same_failure` is
+    /// true when a probe ran and failed for the reason already logged; the
+    /// wait for the next probe then doubles. Any other result, a new reason
+    /// or a check that did not pass, starts again at CAPTURE_PROBE_INTERVAL.
+    fn failed(&mut self, now: Instant, same_failure: bool) {
+        self.interval = if same_failure {
+            (self.interval * 2).min(CAPTURE_PROBE_INTERVAL_MAX)
+        } else {
+            CAPTURE_PROBE_INTERVAL
+        };
+        self.next_check = now + CAPTURE_PROBE_INTERVAL;
+        self.next_probe = now + self.interval;
     }
 }
 
@@ -417,4 +478,53 @@ pub fn log_startup(started: &Instant, phase: &str) {
         "startup phase={phase} elapsed_ms={}",
         started.elapsed().as_millis()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProbeSchedule, CAPTURE_PROBE_INTERVAL, CAPTURE_PROBE_INTERVAL_MAX};
+    use std::time::{Duration, Instant};
+
+    /// A schedule whose probe failed for the same reason until the wait
+    /// reached CAPTURE_PROBE_INTERVAL_MAX, and the time of the last failure.
+    fn backed_off() -> (ProbeSchedule, Instant) {
+        let start = Instant::now();
+        let mut schedule = ProbeSchedule::new(start, Duration::ZERO);
+        for _ in 0..10 {
+            schedule.failed(start, true);
+        }
+        (schedule, start)
+    }
+
+    #[test]
+    fn the_checks_run_on_the_short_interval_while_the_probe_waits_longer() {
+        let (mut schedule, failed_at) = backed_off();
+        let probe_at = failed_at + CAPTURE_PROBE_INTERVAL_MAX;
+        let mut now = failed_at + CAPTURE_PROBE_INTERVAL;
+        while now < probe_at {
+            assert!(
+                schedule.check_due(now),
+                "no check {:?} after the failure",
+                now - failed_at
+            );
+            assert!(
+                !schedule.checks_passed(now),
+                "a probe before the wait ended"
+            );
+            now += CAPTURE_PROBE_INTERVAL;
+        }
+        assert!(schedule.check_due(probe_at));
+        assert!(schedule.checks_passed(probe_at));
+    }
+
+    #[test]
+    fn a_check_that_fails_during_the_wait_brings_the_probe_back_soon() {
+        let (mut schedule, failed_at) = backed_off();
+        let check_failed_at = failed_at + CAPTURE_PROBE_INTERVAL;
+        assert!(schedule.check_due(check_failed_at));
+        schedule.failed(check_failed_at, false);
+        let next = check_failed_at + CAPTURE_PROBE_INTERVAL;
+        assert!(schedule.check_due(next));
+        assert!(schedule.checks_passed(next));
+    }
 }
