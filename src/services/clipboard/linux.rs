@@ -59,12 +59,24 @@ pub fn concealed() -> Result<Checked, Box<dyn Error>> {
     })
 }
 
-/// Whether the backend that arboard opens now has a primary selection: X11
-/// always has one, and Wayland data control has one when the compositor
-/// offers it. The check waits for the compositor without a time limit.
+/// Whether the backend that arboard opens now has a primary selection.
+/// arboard takes Wayland data control when the compositor has it, and
+/// otherwise X11, which always has a primary selection. The check waits
+/// for the compositor without a time limit, so only the clipboard worker
+/// calls it.
 pub fn primary_supported() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_none()
-        || !matches!(utils::is_primary_selection_supported(), Ok(false))
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return true;
+    }
+    match utils::is_primary_selection_supported() {
+        Ok(supported) => supported,
+        // No data control, so arboard took X11.
+        Err(utils::PrimarySelectionCheckError::MissingProtocol) => true,
+        // Any other failure does not say which backend arboard took. A
+        // wrong "yes" makes each paste fail, a wrong "no" only keeps the
+        // KVM on its own paste shortcut.
+        Err(_) => false,
+    }
 }
 
 /// Checks the types of one seat's clipboard and, when it holds no secret,

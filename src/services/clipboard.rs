@@ -65,6 +65,8 @@ pub fn recheck(kvm_takes_primary: bool) -> ClipboardCapabilities {
     advertised(try_call(Request::Recheck).flatten(), kvm_takes_primary)
 }
 
+/// The capabilities for a probe's answer. `write` sets the primary
+/// selection exactly when these capabilities say so.
 fn advertised(probe: Option<bool>, kvm_takes_primary: bool) -> ClipboardCapabilities {
     let primary = kvm_takes_primary && probe == Some(true);
     WRITES_PRIMARY.store(primary, Ordering::Release);
@@ -85,19 +87,33 @@ fn primary_supported() -> bool {
 }
 
 /// Sets the clipboard, and the primary selection when the session
-/// registered it. The primary selection goes first: a KVM that pastes with
-/// Shift+Insert must not find the new text in one and old text in the other,
-/// and a failure here leaves both as they were.
-fn write(clipboard: &mut arboard::Clipboard, text: String) -> Result<(), arboard::Error> {
+/// registered it. A KVM that pastes with Shift+Insert needs both, so a
+/// failed write of the primary selection answers Failed. The clipboard
+/// still takes the text, for a paste by hand.
+fn write(clipboard: &mut arboard::Clipboard, text: String) -> ClipboardStatus {
     #[cfg(not(any(target_os = "macos", windows)))]
-    if WRITES_PRIMARY.load(Ordering::Acquire) {
+    let primary = if WRITES_PRIMARY.load(Ordering::Acquire) {
         use arboard::{LinuxClipboardKind, SetExtLinux};
         clipboard
             .set()
             .clipboard(LinuxClipboardKind::Primary)
-            .text(text.clone())?;
+            .text(text.clone())
+    } else {
+        Ok(())
+    };
+    #[cfg(any(target_os = "macos", windows))]
+    let primary: Result<(), arboard::Error> = Ok(());
+    match (clipboard.set_text(text), primary) {
+        (Ok(()), Ok(())) => ClipboardStatus::Ok,
+        (Ok(()), Err(err)) => {
+            eprintln!("ipkvm-os-services: primary selection write failed: {err}");
+            ClipboardStatus::Failed
+        }
+        (Err(err), _) => {
+            eprintln!("ipkvm-os-services: clipboard write failed: {err}");
+            status_for(&err)
+        }
     }
-    clipboard.set_text(text)
 }
 
 fn guest_os() -> GuestOs {
@@ -225,8 +241,9 @@ fn spawn() -> mpsc::Sender<Request> {
 
 fn serve(requests: mpsc::Receiver<Request>) {
     let mut clipboard: Option<arboard::Clipboard> = None;
-    // Whether that handle has a primary selection. The check talks to the
-    // compositor, so it runs here, within the caller's time limit.
+    // Whether that handle has a primary selection. The check can wait for
+    // the compositor for ever, so it runs here: a caller gives up after
+    // CALL_TIMEOUT and replaces this thread.
     let mut primary = false;
     for request in requests {
         if clipboard.is_none() {
@@ -256,13 +273,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
             }
             Request::Set(text, reply) => {
                 let status = match clipboard.as_mut() {
-                    Some(handle) => match write(handle, text) {
-                        Ok(()) => ClipboardStatus::Ok,
-                        Err(err) => {
-                            eprintln!("ipkvm-os-services: clipboard write failed: {err}");
-                            status_for(&err)
-                        }
-                    },
+                    Some(handle) => write(handle, text),
                     None => ClipboardStatus::Unsupported,
                 };
                 let _ = reply.send(status);
