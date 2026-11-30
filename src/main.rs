@@ -56,6 +56,13 @@ fn main() {
     if action != Action::Run {
         std::process::exit(action.perform());
     }
+    // Task Scheduler does not start a failed program again. The process
+    // that it starts keeps the service running, and the service is a child
+    // process.
+    #[cfg(windows)]
+    if supervisor::windows::keeper_needed() {
+        return supervisor::windows::keep();
+    }
     #[cfg(windows)]
     if let Err(error) = supervisor::open_log() {
         eprintln!("ipkvm-os-services: {error}");

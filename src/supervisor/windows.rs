@@ -13,10 +13,17 @@
 //!   WM_CLOSE to its windows, and ends the process about a second later.
 //!   Windows sends WM_ENDSESSION to every top-level window when the user
 //!   signs out or the computer shuts down.
+//!
+//! Task Scheduler does not start a program again that started and then
+//! failed: its restart setting covers only a program that does not start.
+//! So the process that the task starts is a keeper. It runs the sender as a
+//! child process and starts it again after a failure (see `keep`).
 
 use std::{
     cell::RefCell,
-    io, ptr,
+    io,
+    process::{Command, ExitStatus},
+    ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -60,6 +67,82 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 /// Windows may end the process once the answer returns, and waits 5 seconds
 /// for the answer before it tells the user that the program does not respond.
 const END_SESSION_WAIT: Duration = Duration::from_secs(3);
+/// The variable that a keeper sets for the sender that it starts.
+const KEPT: &str = "IPKVM_OS_SERVICES_KEEPER";
+/// The time between a failure of the sender and its next start, as
+/// RestartSec in the systemd unit.
+const RESTART_DELAY: Duration = Duration::from_secs(2);
+/// How often the keeper looks whether the sender has exited and whether it
+/// is asked to stop.
+const KEEPER_POLL: Duration = Duration::from_millis(100);
+
+/// Whether this `--run` process is the keeper: Task Scheduler or the user
+/// started it, not a keeper.
+pub fn keeper_needed() -> bool {
+    std::env::var_os(KEPT).is_none()
+}
+
+/// Keeps the sender running until it ends successfully or this process is
+/// asked to stop (see `keep_running`).
+pub fn keep() {
+    let shutdown = Arc::new(AtomicBool::new(false));
+    watch_stop_requests(&shutdown);
+    let sender = || {
+        let mut sender = Command::new(std::env::current_exe()?);
+        sender.arg("--run").env(KEPT, "1");
+        Ok(sender)
+    };
+    keep_running(sender, &shutdown, super::append_to_log);
+}
+
+/// Runs the sender, and runs it again RESTART_DELAY after each failure,
+/// until it ends successfully or `shutdown` is set. The sender ends
+/// successfully after a stop request, at a sign-out, and for an update,
+/// whose script starts the task again.
+fn keep_running(
+    sender: impl Fn() -> io::Result<Command>,
+    shutdown: &AtomicBool,
+    log: impl Fn(&str),
+) {
+    loop {
+        let ended = sender().and_then(|mut sender| run_sender(&mut sender, shutdown));
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        match ended {
+            Ok(status) if status.success() => return,
+            Ok(status) => log(&format!("the service ended ({status}); it starts again")),
+            Err(error) => log(&format!("the service did not start: {error}")),
+        }
+        let restart = Instant::now() + RESTART_DELAY;
+        while Instant::now() < restart {
+            if shutdown.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(KEEPER_POLL);
+        }
+    }
+}
+
+/// Starts the sender and waits until it ends. A stop request can reach the
+/// keeper alone, for example through its window, so the keeper passes the
+/// request on with the stop event.
+fn run_sender(sender: &mut Command, shutdown: &AtomicBool) -> io::Result<ExitStatus> {
+    let mut sender = sender.spawn()?;
+    let mut asked = false;
+    loop {
+        if let Some(status) = sender.try_wait()? {
+            return Ok(status);
+        }
+        if !asked && shutdown.load(Ordering::Relaxed) {
+            asked = true;
+            // Without the event, the sender ends with the task or the
+            // session, as it does without a keeper.
+            let _ = stop_event_name().and_then(|name| request_stop(&name));
+        }
+        thread::sleep(KEEPER_POLL);
+    }
+}
 
 /// A kernel handle that closes when dropped.
 struct Handle(HANDLE);
@@ -371,6 +454,51 @@ mod tests {
             "Local\\ipkvm-os-services-test-{}",
             std::process::id()
         ))
+    }
+
+    /// A stand-in for the sender: `cmd` ends with this exit code.
+    fn exits_with(code: u32) -> Command {
+        let mut sender = Command::new("cmd");
+        sender.args(["/c", &format!("exit {code}")]);
+        sender
+    }
+
+    #[test]
+    fn the_keeper_starts_a_failed_sender_again_until_one_ends_successfully() {
+        let starts = std::cell::Cell::new(0);
+        let lines = RefCell::new(Vec::new());
+        let began = Instant::now();
+        keep_running(
+            || {
+                starts.set(starts.get() + 1);
+                Ok(exits_with(if starts.get() == 1 { 5 } else { 0 }))
+            },
+            &AtomicBool::new(false),
+            |line| lines.borrow_mut().push(line.to_owned()),
+        );
+        assert_eq!(starts.get(), 2);
+        assert!(began.elapsed() >= RESTART_DELAY);
+        assert_eq!(
+            *lines.borrow(),
+            ["the service ended (exit code: 5); it starts again"]
+        );
+    }
+
+    #[test]
+    fn a_stop_request_after_a_failure_ends_the_keeper_without_a_new_start() {
+        let starts = std::cell::Cell::new(0);
+        let shutdown = AtomicBool::new(false);
+        keep_running(
+            || {
+                starts.set(starts.get() + 1);
+                // A second start would be the defect; it ends the keeper,
+                // so that the test fails and does not run for ever.
+                Ok(exits_with(if starts.get() == 1 { 5 } else { 0 }))
+            },
+            &shutdown,
+            |_| shutdown.store(true, Ordering::Relaxed),
+        );
+        assert_eq!(starts.get(), 1);
     }
 
     #[test]
