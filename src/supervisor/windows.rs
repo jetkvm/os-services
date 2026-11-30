@@ -52,9 +52,9 @@ use winapi::{
         winbase::{LocalFree, INFINITE, WAIT_OBJECT_0},
         winnt::{
             JobObjectExtendedLimitInformation, TokenOwner, TokenUser, EVENT_MODIFY_STATE, HANDLE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, OWNER_SECURITY_INFORMATION, PSID, SYNCHRONIZE,
-            TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+            OWNER_SECURITY_INFORMATION, PSID, SYNCHRONIZE, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
         },
         winuser::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
@@ -72,7 +72,8 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 /// Windows may end the process once the answer returns, and waits 5 seconds
 /// for the answer before it tells the user that the program does not respond.
 const END_SESSION_WAIT: Duration = Duration::from_secs(3);
-/// The variable that a keeper sets for the sender that it starts.
+/// The variable that a keeper sets for the sender that it starts. Its value
+/// is the process ID of the keeper.
 const KEPT: &str = "IPKVM_OS_SERVICES_KEEPER";
 /// The time between a failure of the sender and its next start, as
 /// RestartSec in the systemd unit.
@@ -85,6 +86,16 @@ const KEEPER_POLL: Duration = Duration::from_millis(100);
 /// started it, not a keeper.
 pub fn keeper_needed() -> bool {
     std::env::var_os(KEPT).is_none()
+}
+
+/// The ID of the process that the task runs for this sender: its keeper, or
+/// the sender itself when it has none. The task accepts a new start only
+/// after this process has exited.
+pub fn task_process_id() -> u32 {
+    std::env::var(KEPT)
+        .ok()
+        .and_then(|keeper| keeper.parse().ok())
+        .unwrap_or_else(std::process::id)
 }
 
 /// Keeps the sender running until it ends successfully or this process is
@@ -101,7 +112,7 @@ pub fn keep() {
     let start = || {
         let sender = Command::new(std::env::current_exe()?)
             .arg("--run")
-            .env(KEPT, "1")
+            .env(KEPT, std::process::id().to_string())
             .spawn()?;
         if let Ok(job) = &job {
             unsafe { AssignProcessToJobObject(job.0, sender.as_raw_handle().cast()) };
@@ -115,7 +126,7 @@ pub fn keep() {
 /// only the process that it started, so without the job a sender that does
 /// not stop would outlive the task and hold the program's file. The
 /// processes that the sender starts, such as the update script, are not in
-/// the job.
+/// the job, and the job lets them leave the task's job as before.
 fn sender_job() -> io::Result<Handle> {
     unsafe {
         let job = CreateJobObjectW(ptr::null_mut(), ptr::null());
@@ -124,8 +135,9 @@ fn sender_job() -> io::Result<Handle> {
         }
         let job = Handle(job);
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+            | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let set = SetInformationJobObject(
             job.0,
             JobObjectExtendedLimitInformation,

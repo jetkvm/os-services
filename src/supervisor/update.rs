@@ -237,8 +237,9 @@ mod platform {
     }
 
     /// The installer cannot replace a running program, so a script waits
-    /// for this process to exit, runs the installer, and starts the
-    /// scheduled task again.
+    /// for the task's process to exit, runs the installer, and starts the
+    /// scheduled task again. The task's process is the keeper, which exits
+    /// after this process: the task ignores a start while the keeper runs.
     pub fn install(_: &Path, setup: &Path) -> Result<(), Box<dyn Error>> {
         let mut command = Command::new("powershell.exe");
         command
@@ -249,7 +250,10 @@ mod platform {
                 include_str!("../../packaging/windows/update.ps1"),
             ])
             .env("OS_SERVICES_SETUP", setup)
-            .env("OS_SERVICES_PID", std::process::id().to_string())
+            .env(
+                "OS_SERVICES_PID",
+                super::super::windows::task_process_id().to_string(),
+            )
             .env("OS_SERVICES_LOG", super::super::log_path()?);
         // A job that forbids breakaway refuses the flag; the script then
         // runs inside it, which holds while the job outlives the sender.
