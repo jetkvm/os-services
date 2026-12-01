@@ -84,8 +84,10 @@ version_before() {
 # The tags with a published GitHub release. scripts/release pushes the tag of
 # a stable release before it creates its draft, so a tag alone is not a
 # release: a draft's tag in the history of this one must not hide its changes.
-if ! published=$(gh release list --repo "$repo" --exclude-drafts --limit 1000 \
-    --json tagName --jq '.[].tagName'); then
+# Every page of the list: a release missing from it would count its changes
+# again.
+if ! published=$(gh api --paginate "repos/$repo/releases?per_page=100" \
+    --jq '.[] | select(.draft | not) | .tag_name'); then
   echo "could not list the GitHub releases" >&2
   exit 1
 fi
