@@ -17,6 +17,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The tests of the release scripts. They need git, jq and Python, which
+  # the runner has.
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Test scripts/release-notify
+        run: python3 scripts/tests/test_release_notify.py
+
   # Lint, unit tests and the AppImage, in the Linux build container.
   linux:
     runs-on: ubuntu-24.04
