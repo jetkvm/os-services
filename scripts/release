@@ -2,15 +2,16 @@
 # Publishes a release from the CI builds of a version tag: checks the
 # artifacts, signs the packages that the KVM installs and the release index
 # that lists them, builds the installer ISO that the KVM mounts, uploads them
-# to R2, creates the GitHub release, and opens a pull request that moves
-# Cargo.toml to the next version: the next patch version unless the release
-# asks for another one.
+# to R2, creates the GitHub release as a draft, and opens a pull request that
+# moves Cargo.toml to the next version: the next patch version unless the
+# release asks for another one.
 #
 # With --dev it publishes a dev release, as the firmware's `make dev_release`
 # does: the version is the one in Cargo.toml with a UTC time stamp, which CI
 # builds into the service from the tag. Nothing is signed; the release goes
-# into the unsigned dev index, which only KVMs on the dev channel read, and
-# Cargo.toml keeps its version.
+# into the unsigned dev index, which only KVMs on the dev channel read, the
+# GitHub release is a prerelease that is published at once, and Cargo.toml
+# keeps its version.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -346,9 +347,41 @@ jq --arg version "$VERSION" --argjson packages "$PACKAGES" \
 $DEV || sign_file "$INDEX"
 jq '.releases[-1]' "$INDEX"
 
+title "GitHub release"
+# A dev release is published at once, as a prerelease. A stable release is
+# created as a draft, as the firmware's `make release` does: the notes start
+# at the previous stable release, not at the dev releases between, and a
+# person reads them and publishes the draft. Publishing fires the
+# release-notify workflow, which comments on the fixed issues; a draft fires
+# nothing. The first stable release of this repository has no previous one,
+# so its notes start at the first commit. The previous stable release is
+# looked up before the upload, so a failed lookup stops the release while
+# R2 is unchanged.
+github_release=(gh release create "$TAG" "$ASSETS"/* --verify-tag --generate-notes
+  --title "IP-KVM OS Services $TAG")
+if $DEV; then
+  github_release+=(--prerelease)
+  echo "A prerelease, published at once, with notes since the previous release."
+else
+  PREVIOUS_STABLE="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+    --json tagName --jq '[.[].tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))][0] // ""')" \
+    || fail "Cannot list the GitHub releases to find the previous stable release"
+  [[ "$PREVIOUS_STABLE" != "$TAG" ]] || fail "GitHub already has the release $TAG"
+  if [[ -n "$PREVIOUS_STABLE" ]]; then
+    github_release+=(--notes-start-tag "$PREVIOUS_STABLE")
+    echo "A draft, with notes since $PREVIOUS_STABLE."
+  else
+    echo "A draft, with notes since the first commit: GitHub has no stable release yet."
+  fi
+  github_release+=(--draft)
+fi
+
 if $DRY_RUN; then
   title "Dry run complete"
   echo "The release assets are in $ASSETS, and the index is $INDEX."
+  echo "The GitHub release would be created with this command:"
+  printf ' %q' "${github_release[@]}"
+  echo
   exit 0
 fi
 
@@ -426,16 +459,12 @@ if ! (publish_index); then
   fi
   fail "$INDEX_NAME was not published. Remove $R2/$VERSION/ before running the release again"
 fi
-prerelease=()
-$DEV && prerelease=(--prerelease)
 # R2 has the release at this point and KVMs offer it, so the release cannot
 # run again: it stops at "already exists in R2". When the GitHub release
 # fails, the script prints the command that creates it by hand, goes on to
 # the next version and ends with an error. The printed command changes to
 # the repository first, because gh takes the repository from the folder it
 # runs in.
-github_release=(gh release create "$TAG" "$ASSETS"/* --verify-tag --generate-notes "${prerelease[@]}"
-  --title "IP-KVM OS Services $TAG")
 GITHUB_RELEASE=true
 if ! "${github_release[@]}"; then
   GITHUB_RELEASE=false
@@ -485,3 +514,9 @@ git commit -q -m "Start version $NEXT_VERSION" Cargo.toml Cargo.lock
 git push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
 gh pr create --fill --base main --head "$BRANCH"
 $GITHUB_RELEASE || fail "The GitHub release is missing; create it with the command above"
+
+title "Release complete"
+echo "The GitHub release of $TAG is a draft. Read its notes, then publish it on"
+echo "GitHub or with this command, and the release-notify workflow comments on"
+echo "the fixed issues:"
+printf ' cd %q && gh release edit %q --draft=false\n' "$ROOT" "$TAG"

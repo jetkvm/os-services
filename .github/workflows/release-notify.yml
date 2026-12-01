@@ -1,7 +1,9 @@
 # Comments on each issue that a release fixes when its GitHub release is
-# published, which scripts/release does after the upload to R2. A merged
-# pull request closes its issues, but only this comment tells the reporter
-# which release has the fix, with a link to the GitHub release.
+# published. scripts/release publishes a dev release after the upload to R2;
+# it creates a stable release as a draft, and the workflow runs when a
+# person publishes the draft. A draft runs nothing. A merged pull request
+# closes its issues, but only this comment tells the reporter which release
+# has the fix, with a link to the GitHub release.
 # scripts/release-notify describes which issues get a comment and what it
 # says.
 #
