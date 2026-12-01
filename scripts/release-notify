@@ -81,6 +81,19 @@ version_before() {
   [[ "$2" != *-* || "$1" < "$2" ]]
 }
 
+# The tags with a published GitHub release. scripts/release pushes the tag of
+# a stable release before it creates its draft, so a tag alone is not a
+# release: a draft's tag in the history of this one must not hide its changes.
+if ! published=$(gh release list --repo "$repo" --exclude-drafts --limit 1000 \
+    --json tagName --jq '.[].tagName'); then
+  echo "could not list the GitHub releases" >&2
+  exit 1
+fi
+declare -A is_published=()
+while read -r name; do
+  [[ -n "$name" ]] && is_published[$name]=1
+done <<<"$published"
+
 # The earlier releases that this one is compared with. Two tags of one commit
 # have no order in the history, so there the version decides.
 commit=$(git rev-parse "$tag^{commit}")
@@ -88,6 +101,7 @@ earlier=()
 while read -r other; do
   [[ "$other" == "$tag" ]] && continue
   [[ "${other#v}" =~ $version_pattern ]] || continue
+  [[ -n "${is_published[$other]:-}" ]] || continue
   if [[ "$stable" == true && "$other" == *-* ]]; then continue; fi
   if [[ "$(git rev-parse "$other^{commit}")" == "$commit" ]]; then
     version_before "${other#v}" "$version" && earlier+=("$other")

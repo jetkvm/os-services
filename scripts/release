@@ -353,14 +353,15 @@ title "GitHub release"
 # at the previous stable release, not at the dev releases between, and a
 # person reads them and publishes the draft. Publishing fires the
 # release-notify workflow, which comments on the fixed issues; a draft fires
-# nothing. The first stable release of this repository has no previous one,
-# so its notes start at the first commit. The previous stable release is
-# looked up before the upload, so a failed lookup stops the release while
-# R2 is unchanged.
-github_release=(gh release create "$TAG" "$ASSETS"/* --verify-tag --generate-notes
+# nothing. Without a previous stable release, GitHub would start the
+# generated notes at the newest dev release, so the first stable release of
+# this repository gets empty notes that a person writes. The previous stable
+# release is looked up before the upload, so a failed lookup stops the
+# release while R2 is unchanged.
+github_release=(gh release create "$TAG" "$ASSETS"/* --verify-tag
   --title "IP-KVM OS Services $TAG")
 if $DEV; then
-  github_release+=(--prerelease)
+  github_release+=(--generate-notes --prerelease)
   echo "A prerelease, published at once, with notes since the previous release."
 else
   PREVIOUS_STABLE="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
@@ -368,10 +369,11 @@ else
     || fail "Cannot list the GitHub releases to find the previous stable release"
   [[ "$PREVIOUS_STABLE" != "$TAG" ]] || fail "GitHub already has the release $TAG"
   if [[ -n "$PREVIOUS_STABLE" ]]; then
-    github_release+=(--notes-start-tag "$PREVIOUS_STABLE")
+    github_release+=(--generate-notes --notes-start-tag "$PREVIOUS_STABLE")
     echo "A draft, with notes since $PREVIOUS_STABLE."
   else
-    echo "A draft, with notes since the first commit: GitHub has no stable release yet."
+    github_release+=(--notes "")
+    echo "A draft without notes: GitHub has no stable release yet. Write the notes before you publish it."
   fi
   github_release+=(--draft)
 fi
@@ -470,7 +472,9 @@ if ! "${github_release[@]}"; then
   GITHUB_RELEASE=false
   {
     echo "Error: The GitHub release was not created. R2 has the release, so do not run"
-    echo "the release again. Create the GitHub release with this command:"
+    echo "the release again. A failed upload of the assets can leave a draft of $TAG;"
+    echo "delete it on the Releases page of GitHub first. Then create the GitHub"
+    echo "release with this command:"
     printf ' cd %q &&' "$ROOT"
     printf ' %q' "${github_release[@]}"
     echo

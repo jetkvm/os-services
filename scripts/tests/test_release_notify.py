@@ -43,10 +43,19 @@ CLOSES = {
     "20": [(REPO, 8)],
 }
 GH = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 state_file = os.environ["GH_STATE"]
 state = json.load(open(state_file))
 args = sys.argv[1:]
+if args[:2] == ["release", "list"]:
+    assert args[2:] == ["--repo", state["repo"], "--exclude-drafts", "--limit", "1000",
+                        "--json", "tagName", "--jq", ".[].tagName"], args
+    if os.environ.get("GH_FAIL") == "release list":
+        sys.exit("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+    hidden = state.get("drafts", []) + state.get("missing", [])
+    tags = subprocess.run(["git", "tag", "-l"], capture_output=True, text=True, check=True).stdout.split()
+    print("\n".join(tag for tag in tags if tag not in hidden))
+    sys.exit(0)
 number = args[2]
 if " ".join(args[:3]) == os.environ.get("GH_FAIL"):
     sys.exit("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
@@ -210,6 +219,19 @@ class ReleaseNotifyTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.comments(), {})
+
+    def test_tag_of_a_draft_does_not_hide_its_changes(self):
+        self.state.write_text(json.dumps({"repo": REPO, "closes": CLOSES, "comments": {},
+                                          "drafts": ["v1.0.1-dev202611010000"]}))
+        self.notify("1.0.1-dev202611020000")
+        # Since v1.0.0, because the draft is not a release yet.
+        self.assertEqual(sorted(self.comments()), ["5", "6", "7"])
+
+    def test_releases_that_cannot_be_listed_stop_the_run_before_a_comment(self):
+        result = self.run_script("1.0.1", fail="release list")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not list the GitHub releases", result.stderr)
+        self.assertEqual(self.comments(), {})
 
     def test_pull_request_that_cannot_be_read_stops_the_run_before_a_comment(self):
         result = self.run_script("1.0.1", fail="pr view 13")
