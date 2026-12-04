@@ -17,7 +17,7 @@ The service and the [IP-KVM OS Services protocol](PROTOCOL.md) are vendor-neutra
 | KVM | Firmware | OS Services |
 |---|---|---|
 | JetKVM Mini | [jetkvm/mini](https://github.com/jetkvm/mini) | Supported |
-| JetKVM | [jetkvm/kvm](https://github.com/jetkvm/kvm) | Not supported |
+| JetKVM | [jetkvm/kvm](https://github.com/jetkvm/kvm) | Supported in firmware 0.5.11 and later |
 
 ## Requirements
 
