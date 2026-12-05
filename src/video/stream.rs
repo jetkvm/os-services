@@ -50,14 +50,16 @@ pub fn stream_video(
         return Ok(());
     };
     let display_size = (display.width(), display.height());
-    let (width, height) = capture_size(display_size);
+    let (width, height) = capture_size(display_size, config, link.scale_capture_to_config())?;
     log_startup(startup, "display_ready");
     let configured = worker.configure(request(selector, width, height, config), link)?;
     log_startup(startup, "encoder_ready");
     let source = Source::open(display, &configured)?;
     log_startup(startup, "capturer_ready");
     eprintln!(
-        "usb={device} display={width}x{height} encoder={encoder_label} bitrate={}kbit/s native_fps={FPS}",
+        "usb={device} display={}x{} capture={width}x{height} encoder={encoder_label} bitrate={}kbit/s native_fps={FPS}",
+        display_size.0,
+        display_size.1,
         configured.bitrate
     );
     VideoStream {
@@ -92,46 +94,53 @@ fn request(
     }
 }
 
-fn capture_size(size: (usize, usize)) -> (usize, usize) {
-    #[cfg(target_os = "macos")]
-    {
-        use crate::protocol::{CAPTURE_MAX_HEIGHT, CAPTURE_MAX_WIDTH};
+#[cfg(target_os = "macos")]
+fn capture_size(
+    size: (usize, usize),
+    config: VideoConfig,
+    scale: bool,
+) -> Result<(usize, usize), &'static str> {
+    use crate::protocol::{CAPTURE_MAX_HEIGHT, CAPTURE_MAX_WIDTH};
 
-        let (width, height) = size;
-        let max_width = CAPTURE_MAX_WIDTH as usize;
-        let max_height = CAPTURE_MAX_HEIGHT as usize;
-        if width > max_width || height > max_height {
-            let (width, height) = if max_width * height <= max_height * width {
-                (max_width, height * max_width / width)
-            } else {
-                (width * max_height / height, max_height)
-            };
-            // NV12 chroma samples cover two pixels on each axis.
-            return ((width & !1).max(2), (height & !1).max(2));
-        }
+    let (width, height) = size;
+    let (max_width, max_height) = if scale {
+        (
+            config.width.min(CAPTURE_MAX_WIDTH) as usize,
+            config.height.min(CAPTURE_MAX_HEIGHT) as usize,
+        )
+    } else {
+        (CAPTURE_MAX_WIDTH as usize, CAPTURE_MAX_HEIGHT as usize)
+    };
+    if width <= max_width && height <= max_height && !scale {
+        return Ok(size);
     }
-    size
+    // NV12 has one chroma sample for each 2 x 2 block of pixels, so bounds
+    // below 2 hold no picture.
+    if scale && (max_width < 2 || max_height < 2) {
+        return Err("the capture bounds are smaller than one 2 x 2 NV12 block");
+    }
+    if scale && (width == 0 || height == 0) {
+        return Err("the display has no capture area");
+    }
+    let (width, height) = if width <= max_width && height <= max_height {
+        size
+    } else if max_width * height <= max_height * width {
+        (max_width, height * max_width / width)
+    } else {
+        (width * max_height / height, max_height)
+    };
+    // A side that scales below one block keeps one block, which still fits
+    // the bounds.
+    Ok(((width & !1).max(2), (height & !1).max(2)))
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::capture_size;
-
-    #[test]
-    fn retina_capture_fits_the_advertised_height() {
-        assert_eq!(capture_size((3456, 2234)), (3340, 2160));
-    }
-
-    #[test]
-    fn ultrawide_capture_fits_the_advertised_width() {
-        assert_eq!(capture_size((5120, 1440)), (3840, 1080));
-    }
-
-    #[test]
-    fn capture_inside_the_advertised_limits_keeps_its_size() {
-        assert_eq!(capture_size((1920, 1080)), (1920, 1080));
-        assert_eq!(capture_size((3840, 2160)), (3840, 2160));
-    }
+#[cfg(not(target_os = "macos"))]
+fn capture_size(
+    size: (usize, usize),
+    _config: VideoConfig,
+    _scale: bool,
+) -> Result<(usize, usize), &'static str> {
+    Ok(size)
 }
 
 struct VideoStream<'a, 'c> {
@@ -221,7 +230,11 @@ impl VideoStream<'_, '_> {
             return Ok(false);
         };
         self.display_size = (display.width(), display.height());
-        (self.width, self.height) = capture_size(self.display_size);
+        (self.width, self.height) = capture_size(
+            self.display_size,
+            self.config,
+            self.link.scale_capture_to_config(),
+        )?;
         self.source.close();
         let bitrate = self.configure_encoder()?;
         self.source.reopen(display)?;
@@ -299,7 +312,11 @@ impl VideoStream<'_, '_> {
             return Ok(false);
         };
         self.display_size = (display.width(), display.height());
-        let size = capture_size(self.display_size);
+        let size = capture_size(
+            self.display_size,
+            self.config,
+            self.link.scale_capture_to_config(),
+        )?;
         if size != (self.width, self.height) {
             (self.width, self.height) = size;
             self.configure_encoder()?;
@@ -352,6 +369,9 @@ fn place_display(
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<Display>, Box<dyn Error>> {
+    if link.scale_capture_to_config() {
+        return wait_for_display(selector, worker, link);
+    }
     let Some(name) = wait_for_display(selector, worker, link)?.map(|display| display.name()) else {
         return Ok(None);
     };
@@ -465,4 +485,83 @@ fn wait_for_display(
         thread::sleep(DISPLAY_POLL);
     }
     Err(format!("KVM display not found; detected: {seen}").into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::capture_size;
+    use crate::protocol::{DisplayLayout, VideoCodec, VideoConfig};
+
+    fn bounds(width: u32, height: u32) -> VideoConfig {
+        VideoConfig {
+            video_enabled: true,
+            layout: DisplayLayout::Mirror,
+            codec: VideoCodec::H264,
+            width,
+            height,
+            target_kbps: 0,
+            maximum_fps: 30,
+        }
+    }
+
+    #[test]
+    fn capture_respects_advertised_bounds_without_receiver_opt_in() {
+        let config = bounds(1920, 1200);
+        assert_eq!(capture_size((3456, 2234), config, false), Ok((3340, 2160)));
+        assert_eq!(capture_size((5120, 1440), config, false), Ok((3840, 1080)));
+        assert_eq!(capture_size((1920, 1080), config, false), Ok((1920, 1080)));
+        assert_eq!(capture_size((3840, 2160), config, false), Ok((3840, 2160)));
+    }
+
+    #[test]
+    fn a_side_scaled_below_one_chroma_block_keeps_one_block() {
+        let config = bounds(1920, 1200);
+        assert_eq!(capture_size((8192, 2), config, false), Ok((3840, 2)));
+        assert_eq!(capture_size((8192, 2), config, true), Ok((1920, 2)));
+        assert_eq!(capture_size((2, 8192), config, true), Ok((2, 1200)));
+        assert_eq!(capture_size((3456, 2234), bounds(2, 2), true), Ok((2, 2)));
+    }
+
+    #[test]
+    fn bounds_without_room_for_a_chroma_block_hold_no_capture() {
+        let retina = (3456, 2234);
+        assert!(capture_size(retina, bounds(1, 1080), true).is_err());
+        assert!(capture_size(retina, bounds(1920, 1), true).is_err());
+        assert!(capture_size((1, 1), bounds(1, 1), true).is_err());
+        assert!(capture_size((0, 1080), bounds(1920, 1080), true).is_err());
+        assert!(capture_size((1920, 0), bounds(1920, 1080), true).is_err());
+    }
+
+    #[test]
+    fn retina_capture_respects_the_receiver_bounds_only_when_requested() {
+        let retina = (3456, 2234);
+        assert_eq!(
+            capture_size(retina, bounds(1920, 1200), false),
+            Ok((3340, 2160))
+        );
+        assert_eq!(
+            capture_size(retina, bounds(1920, 1200), true),
+            Ok((1856, 1200))
+        );
+        assert_eq!(
+            capture_size(retina, bounds(1920, 1080), true),
+            Ok((1670, 1080))
+        );
+    }
+
+    #[test]
+    fn capture_keeps_its_proportions_and_respects_the_sender_limits() {
+        assert_eq!(
+            capture_size((5120, 1440), bounds(5120, 2880), true),
+            Ok((3840, 1080))
+        );
+        assert_eq!(
+            capture_size((2160, 3840), bounds(1920, 1080), true),
+            Ok((606, 1080))
+        );
+        assert_eq!(
+            capture_size((1280, 720), bounds(1920, 1080), true),
+            Ok((1280, 720))
+        );
+    }
 }

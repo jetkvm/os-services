@@ -164,6 +164,7 @@ pub struct ControlLink<'a> {
     capture_display: Option<String>,
     /// The sender sets the mode of the KVM display and tells this KVM so.
     sets_display_mode: bool,
+    scale_capture_to_config: bool,
     deferred: VecDeque<ControlRecord>,
     /// The KVM answers the clipboard registration with its setting.
     clipboard_enabled: bool,
@@ -189,12 +190,16 @@ impl<'a> ControlLink<'a> {
         approval: Approval,
     ) -> Self {
         let wake = reader.shell_wake();
+        let scale_capture_to_config = cfg!(target_os = "macos") && settings.scale_capture_to_config;
         Self {
             reader,
             terminals: terminal::Terminals::new(settings.terminal_enabled, wake),
             files_allowed: settings.files_enabled,
             capture_display: capture_display(settings),
-            sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
+            sets_display_mode: crate::video::display::SETS_MODE
+                && settings.display_mode_by_sender
+                && !scale_capture_to_config,
+            scale_capture_to_config,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
             clipboard_primary: settings.clipboard_primary,
@@ -253,6 +258,10 @@ impl<'a> ControlLink<'a> {
     /// this build does, and the KVM's first session.config asked for it.
     pub fn sets_display_mode(&self) -> bool {
         self.sets_display_mode
+    }
+
+    pub fn scale_capture_to_config(&self) -> bool {
+        self.scale_capture_to_config
     }
 
     /// The display the user picked in the KVM's web UI, if any.

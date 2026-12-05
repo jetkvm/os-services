@@ -856,6 +856,24 @@ mod tests {
     }
 
     #[test]
+    fn receiver_video_bounds_are_opt_in() {
+        let config = |json: &str| match record(SESSION_SERVICE, SESSION_CONFIG, json.as_bytes()) {
+            Ok(Some(ControlRecord::SessionConfig(settings))) => settings,
+            other => panic!("not a session.config: {other:?}"),
+        };
+        let policy = r#""terminal_enabled":false,"files_enabled":false,"capture_display":"1""#;
+        assert!(!config(&format!("{{{policy}}}")).scale_capture_to_config);
+        assert!(
+            !config(&format!(r#"{{{policy},"scale_capture_to_config":false}}"#))
+                .scale_capture_to_config
+        );
+        assert!(
+            config(&format!(r#"{{{policy},"scale_capture_to_config":true}}"#))
+                .scale_capture_to_config
+        );
+    }
+
+    #[test]
     fn writes_registrations() {
         let video = registration(&Registration::Video(VideoCapabilities::new(true))).unwrap();
         assert_eq!(

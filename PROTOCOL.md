@@ -185,6 +185,7 @@ The KVM owns the session policy, and the sender has none of its own. The KVM sen
 | `capture_display` | string | The display to capture, by a name from `session.info`. If it is empty, the sender selects the display. |
 | `display_mode_by_sender` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 2 of `codec_flags` in `video.capabilities` (see [Display mode](#display-mode)). |
 | `clipboard_primary` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 2 of `flags` in `clipboard.capabilities` (see [Clipboard service](#clipboard-service)). |
+| `scale_capture_to_config` | boolean | Optional. False if it is not present. It does not change during a session. A sender that supports it uses the dimensions in `video.config` as capture bounds (see [Capture bounds](#capture-bounds)). |
 
 `terminal_enabled`, `files_enabled` and `capture_display` are required. The sender ignores unknown members, and applies each change immediately:
 
@@ -301,6 +302,25 @@ The KVM asks for a size by setting `width` by `height` as the preferred mode in 
 - **Bit 2 clear: the operating system sets the mode.** The KVM presents a new display each time: the EDID serial number changes with each hotplug. The target uses the preferred mode, and the sender sets no mode. A mode that the user selects stays until the next hotplug.
 
 A KVM that does not set `display_mode_by_sender` treats bit 2 as an error, as it does for all unknown bits.
+
+### Capture bounds
+
+When `scale_capture_to_config` is true and the sender supports it, the sender
+keeps the current display mode and layout. It fits the selected display's
+picture within both the requested and advertised dimensions. It preserves
+the aspect ratio subject to the encoder's pixel alignment, never upscales,
+and reports the encoded dimensions in `video.status`. Each side is at least
+2 pixels, one NV12 chroma block. Bounds below 2 in either dimension hold no
+picture. The sender handles them as capture that cannot continue (see
+[Switch to hardware capture](#switch-to-hardware-capture)): it sends a
+disabled `video.status`, withdraws video and registers it again later. Its
+next stream needs `video.config` bounds of at least 2 by 2. The sender leaves
+bit 2 of `codec_flags` clear even if `display_mode_by_sender` is also true.
+Because the sender applies no layout, `layout` in `video.status` repeats the
+requested layout and does not confirm that the target uses it.
+
+macOS supports this option. Other senders can ignore it, so the KVM still
+checks that the dimensions reported in `video.status` fit the receiver.
 
 ### `video.status`
 
