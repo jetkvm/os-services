@@ -371,6 +371,8 @@ impl<'a> ControlLink<'a> {
             }
             ControlRecord::ClipboardConfig { enabled } => self.clipboard_enabled = enabled,
             record if record.is_terminal() => self.terminals.handle(record, replies),
+            // A KVM that did not ask for snapshots does not know the answer.
+            ControlRecord::VideoSnapshot(_) if !self.video_snapshot => {}
             ControlRecord::VideoSnapshot(request) => worker.snapshot(request),
             ControlRecord::AccessibilityGet(request) => {
                 let replier = worker.replier();

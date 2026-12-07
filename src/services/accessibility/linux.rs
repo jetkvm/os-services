@@ -417,7 +417,15 @@ impl Walk<'_> {
             return Ok(None);
         }
         let role: u32 = self.bus.call(object, ACCESSIBLE, "GetRole", &())?;
+        // One control is up to seven calls. An application that answers
+        // each call just in time must not hold the read for all of them.
+        if self.tree.is_full() {
+            return Err(Fault::Silent);
+        }
         let (name, value) = self.texts(object, role, states)?;
+        if self.tree.is_full() {
+            return Err(Fault::Silent);
+        }
         let role_name = match self.roles.get(&role) {
             Some(name) => name.clone(),
             None => {
