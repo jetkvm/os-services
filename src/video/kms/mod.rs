@@ -11,12 +11,13 @@ pub use capture::{h265_enabled, probe, Backend, CaptureTarget, KmsFailure, Probe
 use super::{
     annex_b::unit_has_parameter_sets,
     display::Display,
+    snapshot::Snapshots,
     telemetry::{FrameSample, StageWindow},
     within_idr_holdoff, Captured, Configured, EncoderRequest, FramePacer, Pipeline, QualityTarget,
     FIRST_FRAME_TIMEOUT,
 };
-use crate::protocol::{VideoCodec, VideoConfig};
-use crate::session::worker::{FailureSlot, Wire, Worker, WorkerFailure};
+use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig};
+use crate::session::worker::{FailureSlot, ServiceReplier, Wire, Worker, WorkerFailure};
 use capture::{KmsEncoder, Pull};
 use std::{
     error::Error,
@@ -72,6 +73,7 @@ pub struct KmsPipeline {
     frame_deadline: Option<Instant>,
     last_idr: Option<Instant>,
     stages: StageWindow,
+    snapshots: Snapshots,
 }
 
 impl KmsPipeline {
@@ -88,6 +90,7 @@ impl KmsPipeline {
             frame_deadline: None,
             last_idr: None,
             stages: StageWindow::new(),
+            snapshots: Snapshots::new(),
         }
     }
 
@@ -363,6 +366,10 @@ impl Pipeline for KmsPipeline {
         if !within_idr_holdoff(self.last_idr) {
             self.force_idr = true;
         }
+    }
+
+    fn snapshot(&mut self, request: SnapshotRequest, replier: ServiceReplier) {
+        self.snapshots.request(request, replier, false);
     }
 
     /// One pull, with the liveness ping first: a pull can block for a frame

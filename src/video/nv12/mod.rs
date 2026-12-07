@@ -1,5 +1,6 @@
 //! NV12 frames: a full-resolution Y plane followed by an interleaved U/V
-//! plane at half resolution, in the layout an encoder reads.
+//! plane at half resolution, in the layout an encoder reads. Colors convert
+//! with the BT.601 limited-range integer approximation.
 
 #[cfg(any(windows, test))]
 pub mod pixels;
@@ -19,4 +20,17 @@ impl Nv12Layout {
     pub fn buffer_len(&self) -> usize {
         self.uv_offset + self.uv_stride * self.height.div_ceil(2)
     }
+}
+
+fn clamp_byte(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
+}
+
+pub fn yuv_to_bgr(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
+    let y = (i32::from(y) - 16).max(0);
+    let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
+    let blue = clamp_byte((298 * y + 516 * u + 128) >> 8);
+    let green = clamp_byte((298 * y - 100 * u - 208 * v + 128) >> 8);
+    let red = clamp_byte((298 * y + 409 * v + 128) >> 8);
+    (blue, green, red)
 }

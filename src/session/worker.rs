@@ -7,8 +7,8 @@
 use super::control::ControlLink;
 use super::CONTROL_POLL;
 use crate::protocol::{
-    codec, CloseReason, DisplayLayout, Registration, ServiceReply, TerminalReply, Transmit,
-    VideoCodec, VideoConfig, VideoStatus, VIDEO_DISPLAY_UNAVAILABLE,
+    codec, CloseReason, DisplayLayout, Registration, ServiceReply, SnapshotRequest, TerminalReply,
+    Transmit, VideoCodec, VideoConfig, VideoStatus, VIDEO_DISPLAY_UNAVAILABLE,
 };
 #[cfg(not(target_os = "linux"))]
 use crate::video::ram::{EncoderCodecs, FrameJob, FrameMailbox};
@@ -123,6 +123,12 @@ enum VideoCommand {
         reply: Reply<()>,
     },
     KeyframeRequest,
+    /// Asks for a still image of the stream; the answer goes through the
+    /// replier.
+    Snapshot {
+        request: SnapshotRequest,
+        replier: ServiceReplier,
+    },
 }
 
 enum Command {
@@ -375,6 +381,7 @@ impl Wire {
             }
             VideoCommand::KeyframeRequest if self.failed() => {}
             VideoCommand::KeyframeRequest => video.keyframe_request(),
+            VideoCommand::Snapshot { request, replier } => video.snapshot(request, replier),
         }
     }
 }
@@ -506,6 +513,12 @@ impl Worker {
 
     pub fn reply(&self, reply: ServiceReply) {
         self.replier.reply(reply);
+    }
+
+    /// Hands a video.snapshot to the pipeline, which answers it.
+    pub fn snapshot(&self, request: SnapshotRequest) {
+        let replier = self.replier.clone();
+        self.video(VideoCommand::Snapshot { request, replier });
     }
 
     pub fn replier(&self) -> ServiceReplier {

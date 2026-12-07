@@ -1,6 +1,6 @@
 # IP-KVM OS Services protocol
 
-Version 5.0. This protocol lets a program on the target computer give a KVM video, clipboard, terminal, file transfer and updates, over the KVM's USB cable.
+Version 5.0. This protocol lets a program on the target computer give a KVM video, clipboard, terminal, file transfer, updates and a description of what the screen shows, over the KVM's USB cable.
 
 A session works in four steps:
 
@@ -108,6 +108,7 @@ Every message starts with an 8-byte envelope:
 | 3 | Terminal |
 | 4 | File |
 | 5 | Update |
+| 6 | Accessibility |
 
 A `video.frame` payload is at most 8 MiB (8,388,608 bytes). All other payloads are at most 64 KiB (65,536 bytes).
 
@@ -185,6 +186,8 @@ The KVM owns the session policy, and the sender has none of its own. The KVM sen
 | `capture_display` | string | The display to capture, by a name from `session.info`. If it is empty, the sender selects the display. |
 | `display_mode_by_sender` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 2 of `codec_flags` in `video.capabilities` (see [Display mode](#display-mode)). |
 | `clipboard_primary` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 2 of `flags` in `clipboard.capabilities` (see [Clipboard service](#clipboard-service)). |
+| `accessibility_enabled` | boolean | Optional. False if it is not present. The accessibility service is allowed (see [Accessibility service](#accessibility-service)). |
+| `video_snapshot` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 3 of `codec_flags` in `video.capabilities` (see [`video.snapshot` and `video.image`](#videosnapshot-and-videoimage)). |
 
 `terminal_enabled`, `files_enabled` and `capture_display` are required. The sender ignores unknown members, and applies each change immediately:
 
@@ -227,7 +230,7 @@ Every service except the session service is off until the sender registers it wi
 - A capabilities message with all flags zero withdraws the service. For video, all 16 bytes are zero. Before it withdraws a service, the sender ends the activity of that service.
 - A service that does not register is not available during the session.
 
-The KVM answers `video.capabilities` with `video.config`, and `clipboard.capabilities` with `clipboard.config`. The terminal, file and update services get no answer. If `video.config` does not arrive in 15 seconds, the sender ends the session.
+The KVM answers `video.capabilities` with `video.config`, and `clipboard.capabilities` with `clipboard.config`. The terminal, file, update and accessibility services get no answer. If `video.config` does not arrive in 15 seconds, the sender ends the session.
 
 ## Video service
 
@@ -241,12 +244,14 @@ The video service streams the target's display as H.264 or H.265. The KVM sends 
 | 4 | `video.status` | Sender to KVM | The complete applied state. |
 | 5 | `video.frame` | Sender to KVM | One encoded access unit. |
 | 6 | `video.request_keyframe` | KVM to sender | Ask for a keyframe. Empty payload. |
+| 7 | `video.snapshot` | KVM to sender | Ask for a still image of the stream. |
+| 8 | `video.image` | Sender to KVM | The image, in one or more messages. |
 
 ### `video.capabilities`
 
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
-| 0 | 4 | `codec_flags` | Bit 0: H.264. Always set when video registers. Bit 1: H.265. Bit 2: the sender sets the mode of the KVM display. Set bit 2 only if `display_mode_by_sender` is true in `session.config`. Other bits are zero. |
+| 0 | 4 | `codec_flags` | Bit 0: H.264. Always set when video registers. Bit 1: H.265. Bit 2: the sender sets the mode of the KVM display. Set bit 2 only if `display_mode_by_sender` is true in `session.config`. Bit 3: the sender answers `video.snapshot`. Set bit 3 only if `video_snapshot` is true in `session.config`. Other bits are zero. |
 | 4 | 4 | `max_width` | Largest width. |
 | 8 | 4 | `max_height` | Largest height. |
 | 12 | 4 | `max_fps` | Largest frame-rate limit. |
@@ -351,6 +356,58 @@ The KVM ignores a status while video is not registered. It faults the video serv
 - The KVM discards frames that arrive before the first enabled status, and frames that arrive while video is disabled or not registered.
 
 A frame that breaks these rules faults the video service.
+
+### `video.snapshot` and `video.image`
+
+A snapshot is a still image of the stream. The KVM asks for one when it needs a picture of the target while the sender sends the video: the KVM has the encoded stream and no picture then.
+
+`video.snapshot`:
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 4 | `request_id` | ID of the request. |
+| 4 | 2 | `x` | Left edge of the area. |
+| 6 | 2 | `y` | Top edge of the area. |
+| 8 | 2 | `width` | Width of the area. |
+| 10 | 2 | `height` | Height of the area. |
+| 12 | 2 | `max_width` | Largest width of the image. Zero: no limit. |
+| 14 | 2 | `max_height` | Largest height of the image. Zero: no limit. |
+| 16 | 2 | `settle_ms` | How long the sender waits for a still picture, in milliseconds. Zero: no wait. |
+| 18 | 2 | `reserved` | Zero. |
+
+`video.image`:
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 4 | `request_id` | ID of the `video.snapshot`. |
+| 4 | 1 | `status` | See below. |
+| 5 | 1 | `flags` | Bit 0: more. Another `video.image` for this request follows. Bit 1: still. The picture did not change during the last 100 ms of the wait. Other bits zero. |
+| 6 | 2 | `reserved` | Zero. |
+| 8 | 2 | `frame_width` | Width of the video frame. |
+| 10 | 2 | `frame_height` | Height of the video frame. |
+| 12 | 2 | `x` | Left edge of the area that the image shows. |
+| 14 | 2 | `y` | Top edge of that area. |
+| 16 | 2 | `width` | Width of that area. |
+| 18 | 2 | `height` | Height of that area. |
+| 20 | 2 | `image_width` | Width of the image. |
+| 22 | 2 | `image_height` | Height of the image. |
+| 24 | rest | `data` | The next bytes of the image, at most 65,512. |
+
+| Value | Status | Meaning |
+|---:|---|---|
+| 0 | OK | The request succeeded. |
+| 1 | Unavailable | The sender sends no video now, so it has no frame. |
+| 2 | Busy | The sender has not completed an earlier `video.snapshot`. |
+| 3 | Failed | The area is not in the frame, or the sender could not make the image. |
+
+- The sender sets bit 3 of `codec_flags` only if `video_snapshot` is true in `session.config`. A KVM that does not set `video_snapshot` treats bit 3 as an error, as it does for all unknown bits. The KVM sends `video.snapshot` only to a sender that set bit 3.
+- The area is in pixels of the video frame, which has the size of the last enabled `video.status`. An area of four zeros is the full frame. Another area has a width and a height that are not zero.
+- The image is a baseline JPEG of the area, of 4 MiB at most. It shows what the stream shows at that moment, with the pointer if the stream has it. The sender answers Failed if the image is larger than 4 MiB.
+- The image has the size of the area, or it is smaller with the same proportions, so that it fits `max_width` and `max_height`. Take *W* as the smaller of `width` and `max_width`, and *H* as the smaller of `height` and `max_height`, where a limit of zero does not count. If *W* × `height` ≤ *H* × `width`, the image is *W* wide and `height` × *W* / `width` high. If not, the image is *H* high and `width` × *H* / `height` wide. The division rounds down, and a result of zero becomes 1. The KVM can thus calculate the size of the image before it asks.
+- With a `settle_ms` that is not zero, the sender waits until the picture did not change for 100 ms, and for `settle_ms` at most. Then it takes the image. The still bit says which of the two ended the wait. The sender waits 5 seconds at most.
+- The sender answers each request with one or more `video.image` messages that have the same `request_id`. Each message except the last one has the more bit. All messages of one answer are equal in every other field before `data`. The `data` fields, in order, are the image. The area in the answer is the area of the request, or the full frame for an area of four zeros. An answer with a status other than OK is one message without `data`, and its fields after `reserved` are zero.
+- The sender answers Unavailable while the last `video.status` is disabled, and for a request that waits when the stream stops.
+- The sender does one snapshot at a time. The KVM stops waiting 5 seconds after the end of `settle_ms`, and ignores a late answer.
 
 ### Stream boundaries and keyframes
 
@@ -605,6 +662,88 @@ In `update.capabilities`, bit 0 of `flags` is install, and the other bits are ze
 - Every update ends with exactly one `update.status`. If an update does not end with Installing, the sender deletes the temporary file.
 - After Installing, the sender closes the session with reason 0 and sends no more messages. The new sender opens a new session, and its `session.info` reports the new version.
 
+## Accessibility service
+
+The accessibility service tells the KVM what the display shows: the windows, and the controls of the window that has the keyboard focus. The sender reads them from the accessibility interface of the target's OS. A program that operates the target through the KVM reads them together with a picture of the display, so it knows what each control is and where to click. The service only reads. Clicks and keys go through the keyboard and the mouse of the KVM.
+
+| Kind | Message | Direction | Payload |
+|---:|---|---|---|
+| 1 | `accessibility.capabilities` | Sender to KVM | `flags` u32 |
+| 2 | `accessibility.get` | KVM to sender | See below. |
+| 3 | `accessibility.tree` | Sender to KVM | See below. |
+
+In `accessibility.capabilities`, bit 0 of `flags` is tree (`accessibility.get`), and the other bits are zero.
+
+`accessibility.get`:
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 4 | `request_id` | ID of the request. |
+| 4 | 1 | `flags` | Bit 0: the KVM display. The KVM shows its hardware capture, and the answer describes the KVM display. Without bit 0, the KVM shows service video, and the answer describes the display that the sender captures. Other bits zero. |
+| 5 | 1 | `reserved` | Zero. |
+| 6 | 2 | `max_elements` | Largest number of element records, 1 to 4,096. |
+| 8 | 2 | `time_limit_ms` | Longest time for the read, in milliseconds. Zero: the limit of the sender. |
+| 10 | 2 | `picture_width` | Width of the KVM's picture of the display. Not zero. |
+| 12 | 2 | `picture_height` | Height of that picture. Not zero. |
+| 14 | 2 | `x` | Left edge of the area. |
+| 16 | 2 | `y` | Top edge of the area. |
+| 18 | 2 | `width` | Width of the area. |
+| 20 | 2 | `height` | Height of the area. |
+
+`accessibility.tree`:
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 4 | `request_id` | ID of the `accessibility.get`. |
+| 4 | 1 | `status` | See below. |
+| 5 | 1 | `flags` | Bit 0: more. Another `accessibility.tree` for this request follows. Bit 1: truncated. The sender left out elements, because it reached `max_elements` or the time limit, or because the application did not answer. Other bits zero. |
+| 6 | 2 | `reserved` | Zero. |
+| 8 | rest | `records` | Window records and element records. Empty unless `status` is OK. |
+
+| Value | Status | Meaning |
+|---:|---|---|
+| 0 | OK | The request succeeded. |
+| 1 | Unsupported | The sender cannot read the controls, or `accessibility_enabled` is false. |
+| 2 | Busy | The sender has not completed an earlier `accessibility.get`. |
+| 3 | Denied | The OS does not let the sender read other applications. On macOS, the user did not give the Accessibility permission. |
+| 4 | Failed | The read failed. For example, the display is not connected. |
+
+Each record starts with 12 fixed bytes:
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 1 | `kind` | 1: window. 2: element. |
+| 1 | 1 | `depth` | For an element, 1 if the element is directly in the window, and 1 more for each level below. For a window, zero. |
+| 2 | 2 | `flags` | For a window, bit 0: the window has the keyboard focus. For an element, bit 0: focused. Bit 1: disabled. Bit 2: selected. Bit 3: checked. Bit 4: password. Other bits zero. |
+| 4 | 2 | `x` | Left edge. |
+| 6 | 2 | `y` | Top edge. |
+| 8 | 2 | `width` | Width. Not zero. |
+| 10 | 2 | `height` | Height. Not zero. |
+
+Texts follow the fixed bytes. Each text has its length in bytes before it:
+
+| Record | Text | Length field | Maximum | Description |
+|---|---|---:|---:|---|
+| Window | `application` | u8 | 64 | Name of the application that owns the window. |
+| Window | `title` | u16 | 256 | Title of the window. |
+| Element | `role` | u8 | 64 | What the element is, in the words of the OS: for example `Button`, `CheckBox`, `TextField` (macOS) or `Edit` (Windows). |
+| Element | `name` | u16 | 256 | Label of the element. |
+| Element | `value` | u16 | 256 | Content of the element, for example the text in a text field. |
+
+- The sender registers the service only while `accessibility_enabled` is true in `session.config`. A KVM that does not send `accessibility_enabled` gets no message of this service. The KVM sends no answer to `accessibility.capabilities`.
+- The KVM names the picture that it works with: an image of the full display, of `picture_width` by `picture_height` pixels. Every rectangle of the request and of the answer is in pixels of this picture, from its top left corner. The sender converts from the units of the OS, so the KVM does no conversion.
+- The area is the part of the picture that the KVM asks about. An area of four zeros is the full picture. Another area has a width and a height that are not zero, and is inside the picture. The answer has only the windows and the elements that have a part in the area, and each rectangle is the part that is in the area.
+- The sender answers each `accessibility.get` with one or more `accessibility.tree` messages that have the same `request_id`. Each message except the last one has the more bit. All messages of one answer have the same `status` and truncated bit. A record is never split between two messages. An answer with a status other than OK is one message.
+- The window records come first, from the front window to the back window, at most 64. Zero or one window has the focus flag.
+- The element records come after the window records. They are the controls of the window that has the keyboard focus, each parent before its children. An element of depth *n* is in the nearest element of depth *n* − 1 before it. On macOS, the menu bar of the application comes before the controls of the window.
+- The answer has no elements of other windows. To get them, the KVM clicks the window and sends a new `accessibility.get`.
+- An answer has at most `max_elements` element records. The sender leaves out an element that is not in view, and an element without name and value that the user cannot operate, such as a group. The children of an element that is left out take its depth.
+- The sender cuts a longer text at a character boundary. It does not translate `role`, and the KVM must accept every role.
+- The password flag marks an element that holds a secret, such as a password field. Its `value` is always empty, and the answer has no elements below it.
+- A read ends after `time_limit_ms`, and the answer has the elements that the sender read until then, with the truncated bit if elements are missing. The sender also has its own limit: 1 second on macOS and Linux and 4 seconds on Windows. The shorter of the two limits applies. An application that does not answer can hold a read for 2 seconds more.
+- The sender does one read at a time, and answers an `accessibility.get` during a read with Busy. The KVM can stop waiting at any time, and it ignores a late answer.
+- The sender never sends an `accessibility.tree` without a request, and keeps no copy of what it read.
+
 ## Message flows
 
 In these flows, `→ KVM` is a message from the sender, and `→ sender` is a message from the KVM.
@@ -635,4 +774,18 @@ Video turned off and on in the KVM settings:
 → sender  video.config  { enabled=1 }
 → KVM     video.status  { enabled=1, stream_reset=1 }
 → KVM     video.frame   { keyframe=1, parameter_sets=1 }
+```
+
+A picture of the screen with its controls, while the sender sends the video:
+
+```text
+→ sender  session.config  { video_snapshot=true, accessibility_enabled=true }
+→ KVM     video.capabilities          { codec_flags: snapshot }
+→ KVM     accessibility.capabilities  { flags=1 }
+...
+→ sender  video.snapshot     { request_id=7, max 1280x720, settle_ms=1200 }
+→ KVM     video.image        { request_id=7, status=0, more=1, image 1280x720 }
+→ KVM     video.image        { request_id=7, status=0, more=0 }
+→ sender  accessibility.get  { request_id=8, picture 1280x720, max_elements=500 }
+→ KVM     accessibility.tree { request_id=8, status=0, more=0 }
 ```
