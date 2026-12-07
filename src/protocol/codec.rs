@@ -1034,6 +1034,34 @@ mod tests {
         assert!(config(&format!(r#"{{{policy},"clipboard_primary":true}}"#)).clipboard_primary);
     }
 
+    /// A KVM from before snapshots and screen elements sends neither
+    /// member. It refuses bit 3 of the codec flags, and does not know the
+    /// accessibility service, so the sender must offer neither to it.
+    #[test]
+    fn only_a_kvm_that_says_so_gets_snapshots_and_screen_elements() {
+        let config = |json: &str| match record(SESSION_SERVICE, SESSION_CONFIG, json.as_bytes()) {
+            Ok(Some(ControlRecord::SessionConfig(settings))) => settings,
+            other => panic!("not a session.config: {other:?}"),
+        };
+        let policy = r#""terminal_enabled":true,"files_enabled":false,"capture_display":"""#;
+        let old = config(&format!("{{{policy}}}"));
+        assert!(!old.video_snapshot && !old.accessibility_enabled);
+        let new = config(&format!(
+            r#"{{{policy},"video_snapshot":true,"accessibility_enabled":true}}"#
+        ));
+        assert!(new.video_snapshot && new.accessibility_enabled);
+
+        let flags = |snapshot| {
+            let capabilities = VideoCapabilities {
+                snapshot,
+                ..VideoCapabilities::new(false)
+            };
+            let video = registration(&Registration::Video(capabilities)).unwrap();
+            u32::from_le_bytes(video.payload[..4].try_into().unwrap())
+        };
+        assert_eq!((flags(false), flags(true)), (1, 9));
+    }
+
     #[test]
     fn writes_registrations() {
         let video = registration(&Registration::Video(VideoCapabilities::new(true))).unwrap();
