@@ -287,8 +287,8 @@ impl Source {
     }
 
     /// The frame an idle desktop sends, if any: the cached frame with the
-    /// pointer redrawn after it moved or when the repeat is due, or the
-    /// cached frame as it is for a pending keyframe request.
+    /// pointer redrawn after it moved, and a frame for each pending keyframe
+    /// request and each due repeat.
     fn idle_frame(&mut self, worker: &Worker) -> Result<Option<IdleFrame>, Box<dyn Error>> {
         if self.last_frame.is_empty() {
             return Ok(None);
@@ -298,10 +298,12 @@ impl Source {
             // The repeat is a redraw of a pointer that did not move.
             self.cursor.invalidate();
         }
-        // The cached frame goes out without a redraw for a keyframe request,
-        // and for a repeat when Windows drew the pointer into it.
-        let as_it_is = self.keyframe_pending || (repeat && self.pointer_in_frame);
-        if self.pointer_in_frame && !as_it_is {
+        // A keyframe request and a repeat get a frame also without a redraw:
+        // the cached frame as it is, when Windows drew the pointer into it
+        // or the redraw failed. A fresh frame whose pointer cannot be drawn
+        // goes out without the pointer too.
+        let owed = self.keyframe_pending || repeat;
+        if self.pointer_in_frame && !owed {
             return Ok(None);
         }
         // A buffer leaves the worker's pool only for a frame that goes out.
@@ -320,7 +322,7 @@ impl Source {
         };
         let nv12 = match redrawn {
             Some(nv12) => nv12,
-            None if as_it_is => copy(&self.last_frame),
+            None if owed => copy(&self.last_frame),
             None => return Ok(None),
         };
         let resend = self.keyframe_pending && self.last_fresh_capture.elapsed() >= IDLE_DESKTOP;
