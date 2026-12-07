@@ -30,6 +30,9 @@ use zbus::{fdo, DynamicType, OwnedObjectPath, OwnedVariant, Type, Variant};
 /// How long one application has for one answer. The read ends at the
 /// first answer that is late.
 const ANSWER_TIMEOUT: Duration = Duration::from_millis(400);
+/// How long the session bus has to answer `announce_client`. The call can
+/// start the AT-SPI bus.
+const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// A read ends after this time with the controls it has. Each property of
 /// a control is a call to its application.
 pub const READ_BUDGET: Duration = Duration::from_secs(1);
@@ -90,16 +93,23 @@ pub fn on_x11() -> bool {
 }
 
 /// Tells the applications that an accessibility client is present. Qt
-/// starts its AT-SPI support only then.
+/// starts its AT-SPI support only then. The call runs on its own thread,
+/// so a slow session bus does not hold up the session.
 pub fn announce_client() {
     let enable = || -> zbus::Result<()> {
-        let session = connect(zbus::connection::Builder::session())?;
+        let session = connect(zbus::connection::Builder::session(), START_TIMEOUT)?;
         let status = ("org.a11y.Bus", "/org/a11y/bus");
         let value = ("org.a11y.Status", "IsEnabled", Variant::Bool(true));
         call::<_, ()>(&session, status, PROPERTIES, "Set", &value)
     };
-    if let Err(error) = enable() {
-        eprintln!("ipkvm-os-services: accessibility: no AT-SPI bus: {error}");
+    let announce = move || {
+        if let Err(error) = enable() {
+            eprintln!("ipkvm-os-services: accessibility: no AT-SPI bus: {error}");
+        }
+    };
+    let thread = std::thread::Builder::new().name("accessibility-announce".into());
+    if let Err(error) = thread.spawn(announce) {
+        eprintln!("ipkvm-os-services: accessibility: no thread: {error}");
     }
 }
 
@@ -143,7 +153,12 @@ fn controls(tree: &mut Tree, pid: u32) -> Result<bool, String> {
         Ok(None) => return Ok(true),
         Err(_) => return Ok(false),
     };
-    Ok(Walk { tree, bus: &bus }.children(&frame, 1))
+    let mut walk = Walk {
+        tree,
+        bus: &bus,
+        roles: HashMap::new(),
+    };
+    Ok(walk.children(&frame, 1))
 }
 
 /// Chromium and Electron build their tree only for a client that reads the
@@ -202,9 +217,12 @@ fn optional<T>(result: Result<T, Fault>) -> Result<Option<T>, Fault> {
     }
 }
 
-/// A connection that gives up on a call after `ANSWER_TIMEOUT`.
-fn connect(builder: zbus::connection::Builder<'_>) -> zbus::Result<zbus::Connection> {
-    zbus::block_on(builder.method_timeout(ANSWER_TIMEOUT).build())
+/// A connection that gives up on a call after `timeout`.
+fn connect(
+    builder: zbus::connection::Builder<'_>,
+    timeout: Duration,
+) -> zbus::Result<zbus::Connection> {
+    zbus::block_on(builder.method_timeout(timeout).build())
 }
 
 /// One method call, and its answer.
@@ -237,12 +255,16 @@ impl Bus {
         let address = match std::env::var("AT_SPI_BUS_ADDRESS") {
             Ok(address) if !address.is_empty() => address,
             _ => {
-                let session = connect(zbus::connection::Builder::session())?;
+                let session = connect(zbus::connection::Builder::session(), ANSWER_TIMEOUT)?;
                 let bus = ("org.a11y.Bus", "/org/a11y/bus");
                 call(&session, bus, "org.a11y.Bus", "GetAddress", &())?
             }
         };
-        connect(zbus::connection::Builder::address(address.as_str())).map(Self)
+        connect(
+            zbus::connection::Builder::address(address.as_str()),
+            ANSWER_TIMEOUT,
+        )
+        .map(Self)
     }
 
     fn call<B, R>(
@@ -327,6 +349,9 @@ fn has(states: u64, bit: u32) -> bool {
 struct Walk<'a> {
     tree: &'a mut Tree,
     bus: &'a Bus,
+    /// The name that the application gives each role, by the number of the
+    /// role. One window has one toolkit, so a role has one name in it.
+    roles: HashMap<u32, String>,
 }
 
 impl Walk<'_> {
@@ -381,13 +406,21 @@ impl Walk<'_> {
     /// The control as the tree takes it. None for a control that is not on
     /// screen, with all that it holds: a hidden page of a notebook, a
     /// closed menu.
-    fn node(&self, object: &Object, depth: usize) -> Result<Option<Node>, Fault> {
+    fn node(&mut self, object: &Object, depth: usize) -> Result<Option<Node>, Fault> {
         let states = self.bus.states(object)?;
         if !has(states, SHOWING) {
             return Ok(None);
         }
         let role: u32 = self.bus.call(object, ACCESSIBLE, "GetRole", &())?;
         let (name, value) = self.texts(object, role, states)?;
+        let role_name = match self.roles.get(&role) {
+            Some(name) => name.clone(),
+            None => {
+                let name: String = self.bus.call(object, ACCESSIBLE, "GetRoleName", &())?;
+                self.roles.insert(role, name.clone());
+                name
+            }
+        };
         let extents = self.bus.call(object, COMPONENT, "GetExtents", &(SCREEN,));
         let bounds = optional(extents)?.map(|(x, y, width, height)| Bounds {
             x,
@@ -407,7 +440,7 @@ impl Walk<'_> {
             },
             interactive: OPERABLE.contains(&role) || has(states, EDITABLE),
             scrolls: role == SCROLL_PANE || role == VIEWPORT,
-            role: self.bus.call(object, ACCESSIBLE, "GetRoleName", &())?,
+            role: role_name,
             name,
             value,
         }))
