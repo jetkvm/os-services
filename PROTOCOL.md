@@ -347,6 +347,7 @@ The KVM ignores a status while video is not registered. It faults the video serv
 - Only the difference between two consecutive timestamps has a meaning. The KVM uses it as the frame duration.
 - The keyframe flag must agree with the first VCL NAL unit: H.264 type 5 (IDR), or H.265 types 19 to 21 (IDR_W_RADL, IDR_N_LP, CRA).
 - Each keyframe should contain the parameter sets, so that the KVM can start the video for a new browser at any keyframe.
+- While video is enabled, the sender sends at least two frames each second, also while the picture does not change. With a `maximum_fps` of 1, it sends one frame each second. A browser reads a stream without frames as a stalled stream, and asks for a keyframe after 3 seconds without a frame.
 - The KVM discards frames that arrive before the first enabled status, and frames that arrive while video is disabled or not registered.
 
 A frame that breaks these rules faults the video service.

@@ -38,6 +38,12 @@ use std::{
 /// How long the worker waits for a frame before it pings instead.
 const FRAME_WAIT: Duration = Duration::from_millis(250);
 
+/// An idle desktop sends its last frame again this often. A viewer reads a
+/// stream without frames as a stalled stream: the web UI of the KVM shows
+/// that it waits for video after about 1 s without video data, and a browser
+/// asks for a keyframe after 3 s without a frame.
+const IDLE_REPEAT: Duration = Duration::from_millis(250);
+
 /// One captured frame, converted and ready to encode.
 pub struct FrameJob {
     pub nv12: Vec<u8>,
@@ -46,8 +52,8 @@ pub struct FrameJob {
     pub capture_us: u64,
     pub capture_wait: Duration,
     pub convert: Duration,
-    /// False when the frame repeats the last capture with only the pointer
-    /// redrawn.
+    /// False when the frame repeats the last capture: with the pointer
+    /// redrawn, for a keyframe request, or as the repeat of an idle desktop.
     pub fresh: bool,
     /// The frame answers a keyframe request on an idle desktop: the worker
     /// keys it.
@@ -60,6 +66,8 @@ struct FrameClock {
     /// encoder's pts never runs backwards.
     epoch: Instant,
     first_frame_deadline: Instant,
+    /// When a frame last went to the worker.
+    last_sent: Instant,
 }
 
 impl FrameClock {
@@ -68,7 +76,19 @@ impl FrameClock {
         Self {
             epoch: now,
             first_frame_deadline: now + FIRST_FRAME_TIMEOUT,
+            last_sent: now,
         }
+    }
+
+    /// A frame went to the worker.
+    fn sent(&mut self) {
+        self.last_sent = Instant::now();
+    }
+
+    /// True when no frame went to the worker for IDLE_REPEAT: an idle
+    /// desktop sends its last frame again.
+    fn repeat_due(&self) -> bool {
+        self.last_sent.elapsed() >= IDLE_REPEAT
     }
 
     /// A new capture epoch: the first frame is awaited again.

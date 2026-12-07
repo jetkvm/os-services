@@ -1,6 +1,9 @@
 //! Windows capture: the DXGI and GDI capturers (`dxgi`), the pointer
 //! overlay, and the frames an idle desktop still needs.
 //!
+//! DXGI delivers nothing while the desktop does not change, so an idle
+//! desktop sends its last frame again every `IDLE_REPEAT`.
+//!
 //! A capture starts on GDI, which delivers a full first frame even when the
 //! desktop is static, and moves to DXGI once that frame arrives. When Windows
 //! invalidates the DXGI duplication, for example for the lock screen, a UAC
@@ -151,7 +154,6 @@ impl Source {
     pub fn stream_reset(&mut self) -> Result<(), Box<dyn Error>> {
         self.dxgi_retry_at = None;
         self.restart();
-        self.cursor.reset();
         self.capturer
             .as_mut()
             .expect("capture is open")
@@ -229,18 +231,28 @@ impl Source {
         }
     }
 
+    /// Takes the size and the origin of the display. The cached frame of a
+    /// display of the same size stays: a new capturer can deliver nothing
+    /// while the desktop does not change, and the idle desktop still sends
+    /// that frame. A frame of another size is not a picture of this display.
     fn bind(&mut self, display: &Display) {
-        self.width = display.width();
-        self.height = display.height();
+        let size = (display.width(), display.height());
+        if size == (self.width, self.height) {
+            // The pointer is drawn again at its place from the new origin.
+            self.cursor.invalidate();
+        } else {
+            (self.width, self.height) = size;
+            self.restart();
+        }
         self.origin = display.origin();
-        self.cursor.reset();
     }
 
-    /// A new frame epoch: the cached frame is stale and a first frame is
-    /// awaited again.
+    /// A new frame epoch: the cached frame is stale, the pointer overlay has
+    /// no frame to draw on, and a first frame is awaited again.
     fn restart(&mut self) {
         self.last_frame.clear();
         self.clock.restart();
+        self.cursor.reset();
     }
 
     fn layout(&self) -> Nv12Layout {
@@ -270,34 +282,52 @@ impl Source {
         self.fresh_this_pass = true;
         self.last_fresh_capture = Instant::now();
         self.keyframe_pending = false;
+        self.clock.sent();
         Ok(nv12)
     }
 
     /// The frame an idle desktop sends, if any: the cached frame with the
-    /// pointer redrawn after it moved, or the cached frame as it is for a
-    /// pending keyframe request.
+    /// pointer redrawn after it moved, and a frame for each pending keyframe
+    /// request and each due repeat.
     fn idle_frame(&mut self, worker: &Worker) -> Result<Option<IdleFrame>, Box<dyn Error>> {
-        if self.last_frame.is_empty() || (self.pointer_in_frame && !self.keyframe_pending) {
+        if self.last_frame.is_empty() {
             return Ok(None);
         }
-        let mut nv12 = worker.take_buffer();
-        nv12.clear();
+        let repeat = self.clock.repeat_due();
+        if repeat {
+            // The repeat is a redraw of a pointer that did not move.
+            self.cursor.invalidate();
+        }
+        // A keyframe request and a repeat get a frame also without a redraw:
+        // the cached frame as it is, when Windows drew the pointer into it
+        // or the redraw failed. A fresh frame whose pointer cannot be drawn
+        // goes out without the pointer too.
+        let owed = self.keyframe_pending || repeat;
+        if self.pointer_in_frame && !owed {
+            return Ok(None);
+        }
+        // A buffer leaves the worker's pool only for a frame that goes out.
+        let copy = |frame: &[u8]| {
+            let mut nv12 = worker.take_buffer();
+            nv12.clear();
+            nv12.extend_from_slice(frame);
+            nv12
+        };
         let (layout, origin) = (self.layout(), self.origin);
-        let redrawn = !self.pointer_in_frame
-            && self
-                .cursor
-                .draw(false, layout, origin, &mut self.last_frame, |frame| {
-                    nv12.extend_from_slice(frame)
-                })?
-                .is_some();
-        if !redrawn && !self.keyframe_pending {
-            return Ok(None);
-        }
-        if !redrawn {
-            nv12.extend_from_slice(&self.last_frame);
-        }
+        let redrawn = if self.pointer_in_frame {
+            None
+        } else {
+            self.cursor
+                .draw(false, layout, origin, &mut self.last_frame, copy)?
+        };
+        let nv12 = match redrawn {
+            Some(nv12) => nv12,
+            None if owed => copy(&self.last_frame),
+            None => return Ok(None),
+        };
         let resend = self.keyframe_pending && self.last_fresh_capture.elapsed() >= IDLE_DESKTOP;
         self.keyframe_pending = false;
+        self.clock.sent();
         Ok(Some(IdleFrame { nv12, resend }))
     }
 }
