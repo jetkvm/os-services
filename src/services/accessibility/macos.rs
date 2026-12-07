@@ -319,6 +319,9 @@ impl Walk<'_> {
     /// Walks the children of `parent` at `depth`. False when the walk must
     /// end: the tree is full, or the application stopped answering.
     fn children(&mut self, parent: &CFType, depth: usize) -> bool {
+        if self.tree.is_full() {
+            return false;
+        }
         match Reading::read(parent, &self.attributes) {
             Ok(reading) => self.descend(&reading, depth),
             Err(error) => error != AX_CANNOT_COMPLETE,

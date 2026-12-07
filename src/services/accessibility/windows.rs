@@ -250,14 +250,21 @@ fn whole_window(
     tree: &Tree,
 ) -> Option<IUIAutomationElement> {
     let request = request(automation, TreeScope_Subtree, AutomationElementMode_None).ok()?;
+    // A fetch that starts after the time of the read holds the answer. The
+    // walk level by level then ends the read at its first step.
+    if tree.is_full() {
+        return None;
+    }
     let started = Instant::now();
     let mut cached = unsafe { root.BuildUpdatedCache(&request) };
     for _ in 1..FETCH_ATTEMPTS {
-        // A fetch that starts after the time of the read holds the answer.
-        if cached.is_ok() || started.elapsed() > FETCH_RETRY_WITHIN || tree.is_full() {
+        if cached.is_ok() || started.elapsed() > FETCH_RETRY_WITHIN {
             break;
         }
         thread::sleep(FETCH_RETRY);
+        if tree.is_full() {
+            break;
+        }
         cached = unsafe { root.BuildUpdatedCache(&request) };
     }
     cached

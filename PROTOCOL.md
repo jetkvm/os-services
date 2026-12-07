@@ -743,6 +743,7 @@ Texts follow the fixed bytes. Each text has its length in bytes before it:
 - The password flag marks an element that holds a secret, such as a password field. Its `value` is always empty, and the answer has no elements below it.
 - A read ends after `time_limit_ms`, and the answer has the elements that the sender read until then, with the truncated bit if elements are missing. The sender also has its own limit: 1 second on macOS and Linux and 4 seconds on Windows. The shorter of the two limits applies. An application that does not answer can hold a read for 2 seconds more.
 - The sender does one read at a time, and answers an `accessibility.get` during a read with Busy. The KVM can stop waiting at any time, and it ignores a late answer.
+- When the sender withdraws the service, an open request ends. The sender sends no more `accessibility.tree` for it, also after a message with the more bit, and the KVM stops waiting.
 - The sender never sends an `accessibility.tree` without a request, and keeps no copy of what it read.
 
 ## Message flows
