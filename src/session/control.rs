@@ -183,6 +183,7 @@ pub struct ControlLink<'a> {
     clipboard_retry: clipboard::Retry,
     /// The KVM allows the accessibility service.
     accessibility_enabled: bool,
+    accessibility_withdrawals: accessibility::Withdrawals,
 }
 
 impl<'a> ControlLink<'a> {
@@ -210,6 +211,7 @@ impl<'a> ControlLink<'a> {
             approval,
             clipboard_retry: clipboard::Retry::default(),
             accessibility_enabled: settings.accessibility_enabled,
+            accessibility_withdrawals: accessibility::Withdrawals::default(),
         }
     }
 
@@ -372,7 +374,9 @@ impl<'a> ControlLink<'a> {
             ControlRecord::VideoSnapshot(request) => worker.snapshot(request),
             ControlRecord::AccessibilityGet(request) => {
                 let replier = worker.replier();
-                let reply = move |tree| replier.reply(ServiceReply::Accessibility(tree));
+                let reply = self
+                    .accessibility_withdrawals
+                    .until_withdrawn(move |tree| replier.reply(ServiceReply::Accessibility(tree)));
                 let picked = self.capture_display.clone();
                 accessibility::get(request, picked, self.accessibility_enabled, reply);
             }
@@ -400,9 +404,12 @@ impl<'a> ControlLink<'a> {
         }
         if self.accessibility_enabled != settings.accessibility_enabled {
             self.accessibility_enabled = settings.accessibility_enabled;
-            // The service is withdrawn from a KVM that allowed it before.
+            // The service is withdrawn from a KVM that allowed it before. A
+            // read that is not done sends no answer after that.
             if accessibility::supported() && !self.accessibility_enabled {
-                worker.register(crate::protocol::Registration::Accessibility { tree: false });
+                self.accessibility_withdrawals.withdraw(|| {
+                    worker.register(crate::protocol::Registration::Accessibility { tree: false });
+                });
             }
             self.register_accessibility(worker);
         }

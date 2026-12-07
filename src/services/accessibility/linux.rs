@@ -375,6 +375,11 @@ impl Walk<'_> {
             };
         }
         (0..count).all(|index| {
+            // A list that lost its rows answers each index with an error,
+            // and no control then asks the tree for the time.
+            if self.tree.is_full() {
+                return false;
+            }
             match self
                 .bus
                 .call(parent, ACCESSIBLE, "GetChildAtIndex", &(index,))

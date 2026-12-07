@@ -26,6 +26,7 @@ use macos as platform;
 use windows as platform;
 
 use crate::protocol::{AccessibilityRequest, AccessibilityStatus, AccessibilityTree};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// This build can read the controls of the target. On Linux it can only on
 /// an X11 session: on Wayland, AT-SPI gives no positions on the screen.
@@ -45,6 +46,38 @@ pub fn allowed_by_kvm() {
     platform::ask_for_access();
     #[cfg(target_os = "linux")]
     platform::announce_client();
+}
+
+/// Keeps the answer of a read from a KVM that withdrew the service after
+/// the read started. The read runs on its own thread, so it can end after
+/// the withdrawal.
+#[derive(Clone, Default)]
+pub struct Withdrawals(Arc<Mutex<u32>>);
+
+impl Withdrawals {
+    /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
+    /// answer of an earlier read goes out during it or after it.
+    pub fn withdraw(&self, withdraw: impl FnOnce()) {
+        let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *count += 1;
+        withdraw();
+    }
+
+    /// `reply` for a request that arrives now: it sends nothing after a
+    /// later withdrawal.
+    pub fn until_withdrawn<T>(
+        &self,
+        reply: impl Fn(T) + Send + 'static,
+    ) -> impl Fn(T) + Send + 'static {
+        let count = self.0.clone();
+        let started = *count.lock().unwrap_or_else(PoisonError::into_inner);
+        move |answer| {
+            let count = count.lock().unwrap_or_else(PoisonError::into_inner);
+            if *count == started {
+                reply(answer);
+            }
+        }
+    }
 }
 
 /// Answers accessibility.get through `reply`, with one or more messages.
@@ -209,5 +242,22 @@ mod tests {
             answered.try_iter().collect::<Vec<_>>(),
             [refusal(3, AccessibilityStatus::Unsupported)]
         );
+    }
+
+    #[test]
+    fn an_answer_does_not_follow_the_withdrawal_of_the_service() {
+        let (answers, answered) = mpsc::channel();
+        let withdrawals = Withdrawals::default();
+        let send = move |answer| answers.send(answer).unwrap();
+        let before = withdrawals.until_withdrawn(send.clone());
+        before(1);
+        withdrawals.withdraw(|| send(2));
+        before(3);
+        // The KVM allowed the service again: the read from before the
+        // withdrawal still has no answer, and a new read has one.
+        let after = withdrawals.until_withdrawn(send.clone());
+        before(4);
+        after(5);
+        assert_eq!(answered.try_iter().collect::<Vec<_>>(), [1, 2, 5]);
     }
 }

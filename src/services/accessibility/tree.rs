@@ -1,7 +1,8 @@
 //! What a read of the screen becomes on the wire. The platform walks the
 //! windows and the controls of the focused window, and `Tree` keeps the
 //! ones a reader can use: in view in the area that the KVM asked about, and
-//! named or operable. The platform measures in its own units on its
+//! named or operable. The area cuts what the answer holds, and not the
+//! walk: the platform still reads the controls outside it. The platform measures in its own units on its
 //! desktop; the answer measures in the pixels of the KVM's picture of the
 //! display.
 
@@ -81,8 +82,8 @@ pub struct Node {
 pub enum Next {
     /// To the children of the control.
     Children,
-    /// Past the children: they are scrolled out of view or outside the
-    /// area of the request, or they are the parts of a secret.
+    /// Past the children: they are scrolled out of view, or they are the
+    /// parts of a secret.
     Sibling,
     /// Nowhere: the tree takes no more.
     End,
@@ -110,9 +111,10 @@ pub struct Tree {
     /// The kept controls above the next node: the depth the platform gave
     /// each one, and its name.
     path: Vec<(usize, String)>,
-    /// What cuts the next node: the area of the request at depth zero, and
-    /// the scroll areas above the node, each with the depth the platform
-    /// gave it and the part of it that is in view.
+    /// The scroll areas above the next node, each with the depth the
+    /// platform gave it and the part of it that is in view. The area of
+    /// the request is not one of them: a control outside the area can hold
+    /// a control inside it, as a page holds a dialog that floats.
     views: Vec<(usize, Bounds)>,
     windows: usize,
     elements: usize,
@@ -123,7 +125,7 @@ pub struct Tree {
 impl Tree {
     /// A tree for `request` of what `display` shows, read until `deadline`.
     pub fn new(display: Bounds, request: &AccessibilityRequest, deadline: Instant) -> Self {
-        let mut tree = Self {
+        Self {
             display,
             picture: (request.picture.0.into(), request.picture.1.into()),
             area: request.area.unwrap_or(ScreenRect {
@@ -141,35 +143,6 @@ impl Tree {
             elements: 0,
             visited: 0,
             truncated: false,
-        };
-        tree.views
-            .extend(request.area.map(|area| (0, tree.on_desktop(area))));
-        tree
-    }
-
-    /// The rectangle of the picture as the platform measures it. It covers
-    /// each unit of the platform that the rectangle touches.
-    fn on_desktop(&self, area: ScreenRect) -> Bounds {
-        let span = |start: u16, length: u16, picture: i64, origin: i32, size: i32| {
-            let size = i64::from(size);
-            let low = i64::from(start) * size / picture;
-            let high = ((i64::from(start) + i64::from(length)) * size + picture - 1) / picture;
-            (origin + low as i32, (high - low) as i32)
-        };
-        let display = self.display;
-        let (x, width) = span(area.x, area.width, self.picture.0, display.x, display.width);
-        let (y, height) = span(
-            area.y,
-            area.height,
-            self.picture.1,
-            display.y,
-            display.height,
-        );
-        Bounds {
-            x,
-            y,
-            width,
-            height,
         }
     }
 
@@ -272,10 +245,9 @@ impl Tree {
         below
     }
 
-    /// The part of the control that the area of the request and the scroll
-    /// areas around the control show, or no part for a control without a
-    /// rectangle. None when the control is outside them, with all that it
-    /// holds. A control without a
+    /// The part of the control that the scroll areas around it show, or no
+    /// part for a control without a rectangle. None when the control is
+    /// scrolled out of view, with all that it holds. A control without a
     /// size says nothing about its children, so it is never scrolled out.
     fn visible(&mut self, node: &Node) -> Option<Option<Bounds>> {
         let visible = match (node.bounds, self.views.last()) {
@@ -483,15 +455,30 @@ mod tests {
 
     #[test]
     fn a_control_off_the_display_is_left_out_and_its_children_are_not() {
-        let mut tree = tree(100);
-        let mut list = node(1, "list", "Mail", false);
-        list.bounds = at(0, 0, 500, 500);
-        let mut hidden = node(2, "row", "Old", true);
-        hidden.bounds = None;
-        for node in [list, node(2, "row", "New", true), hidden] {
-            assert_eq!(tree.element(node), Next::Children);
+        // A request for all of the picture, without an area and with the
+        // area that is all of it.
+        let whole = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
+        for area in [None, Some(whole)] {
+            let request = AccessibilityRequest {
+                area,
+                ..request(100)
+            };
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let mut tree = Tree::new(DISPLAY, &request, deadline);
+            let mut list = node(1, "list", "Mail", false);
+            list.bounds = at(0, 0, 500, 500);
+            let mut hidden = node(2, "row", "Old", true);
+            hidden.bounds = None;
+            for node in [list, node(2, "row", "New", true), hidden] {
+                assert_eq!(tree.element(node), Next::Children);
+            }
+            assert_eq!(rows(tree), [row(1, "row", "New")]);
         }
-        assert_eq!(rows(tree), [row(1, "row", "New")]);
     }
 
     #[test]
@@ -558,8 +545,13 @@ mod tests {
                 title: title.into(),
             });
         }
-        // A group outside the area is passed with the button that it holds.
-        assert_eq!(tree.element(placed(1, "outside", 2000, 400)), Next::Sibling);
+        // A group outside the area is left out, and the button that floats
+        // out of it into the area is not.
+        assert_eq!(
+            tree.element(placed(1, "outside", 2000, 400)),
+            Next::Children
+        );
+        assert_eq!(tree.element(placed(2, "floats", 2620, 20)), Next::Children);
         assert_eq!(tree.element(placed(1, "across", 2500, 100)), Next::Children);
         assert_eq!(tree.element(placed(1, "inside", 2601, 31)), Next::Children);
         let rect = |x, y, width, height| ScreenRect {
@@ -584,6 +576,7 @@ mod tests {
                 ("across".to_owned(), rect(320, 0, 20, 50)),
                 // Rows 101 to 121 of the desktop touch rows 50 to 60 of the
                 // picture.
+                ("floats".to_owned(), rect(350, 50, 10, 11)),
                 ("across".to_owned(), rect(320, 50, 20, 11)),
                 ("inside".to_owned(), rect(340, 50, 16, 11)),
             ]
@@ -689,8 +682,10 @@ mod tests {
         let (last, rest) = messages.split_last().unwrap();
         assert!(rest.iter().all(|message| message.more) && !last.more);
         for message in &messages {
+            // The message is not larger than a control message can be.
             let reply = crate::protocol::ServiceReply::Accessibility(message.clone());
-            assert!(crate::protocol::codec::service_reply(&reply).is_ok());
+            let encoded = crate::protocol::codec::service_reply(&reply).unwrap();
+            assert!(encoded.encode().is_ok());
         }
         let names: Vec<String> = messages
             .into_iter()

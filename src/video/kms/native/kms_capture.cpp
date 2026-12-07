@@ -86,9 +86,33 @@ Drmtap load_drmtap() {
   return lib;
 }
 
+// Copies the rows of a mapped grab of RGB565 into `out` as XRGB8888. The
+// high bits of each channel fill its low bits, so white stays white.
+void copy_rgb565_rows(const drmtap_frame_info &frame, uint8_t *out) {
+  for (uint32_t y = 0; y < frame.height; ++y) {
+    const auto *from =
+        static_cast<const uint8_t *>(frame.data) + size_t(y) * frame.stride;
+    uint8_t *to = out + size_t(y) * frame.width * 4;
+    for (uint32_t x = 0; x < frame.width; ++x, from += 2, to += 4) {
+      const uint32_t pixel = from[0] | uint32_t(from[1]) << 8;
+      const uint32_t red = pixel >> 11, green = (pixel >> 5) & 0x3F,
+                     blue = pixel & 0x1F;
+      to[0] = uint8_t(blue << 3 | blue >> 2);
+      to[1] = uint8_t(green << 2 | green >> 4);
+      to[2] = uint8_t(red << 3 | red >> 2);
+      to[3] = 0xFF;
+    }
+  }
+}
+
 // Copies the rows of a mapped grab into `out` as XRGB8888, width * 4 bytes a
-// row; alpha is not used. False for another format.
+// row; alpha is not used. libdrmtap gives the deeper formats as XRGB8888
+// itself. False for another format.
 bool copy_xrgb_rows(const drmtap_frame_info &frame, uint8_t *out) {
+  if (frame.format == DRM_FORMAT_RGB565) {
+    copy_rgb565_rows(frame, out);
+    return true;
+  }
   const bool bgr = frame.format == DRM_FORMAT_XBGR8888 ||
                    frame.format == DRM_FORMAT_ABGR8888;
   if (!bgr && frame.format != DRM_FORMAT_XRGB8888 &&

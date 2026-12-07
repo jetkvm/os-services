@@ -481,9 +481,11 @@ fn video_config(payload: &[u8]) -> io::Result<VideoConfig> {
     })
 }
 
-/// An area of a picture of `width` by `height`. Four zeros are no area: the
-/// request is for the whole picture.
-fn area(fields: &mut Fields, (width, height): (u16, u16)) -> io::Result<Option<ScreenRect>> {
+/// An area of a picture. Four zeros are no area: the request is for the
+/// whole picture. `picture` is the size of the picture when the request
+/// states it; the area must then be inside. Without it, the service that
+/// knows the picture checks the area and answers.
+fn area(fields: &mut Fields, picture: Option<(u16, u16)>) -> io::Result<Option<ScreenRect>> {
     let rect = ScreenRect {
         x: fields.u16()?,
         y: fields.u16()?,
@@ -493,8 +495,11 @@ fn area(fields: &mut Fields, (width, height): (u16, u16)) -> io::Result<Option<S
     if rect == ScreenRect::default() {
         return Ok(None);
     }
-    let inside = |start: u16, length: u16, size: u16| {
-        length != 0 && u32::from(start) + u32::from(length) <= u32::from(size)
+    let (width, height) = picture.map_or((u32::MAX, u32::MAX), |(width, height)| {
+        (width.into(), height.into())
+    });
+    let inside = |start: u16, length: u16, size: u32| {
+        length != 0 && u32::from(start) + u32::from(length) <= size
     };
     if !inside(rect.x, rect.width, width) || !inside(rect.y, rect.height, height) {
         return Err(invalid("an area is empty or outside its picture"));
@@ -525,7 +530,7 @@ fn accessibility_get(payload: &[u8]) -> io::Result<AccessibilityRequest> {
         request_id,
         kvm_display: flags == 1,
         picture,
-        area: area(&mut fields, picture)?,
+        area: area(&mut fields, Some(picture))?,
         max_elements,
         time_limit_ms,
     })
@@ -540,7 +545,9 @@ fn video_snapshot(payload: &[u8]) -> io::Result<SnapshotRequest> {
     }
     let mut fields = Fields::new(payload);
     let request_id = fields.u32()?;
-    let area = area(&mut fields, (u16::MAX, u16::MAX))?;
+    // The frame has its size at the pipeline, which answers Failed for an
+    // area outside it.
+    let area = area(&mut fields, None)?;
     Ok(SnapshotRequest {
         request_id,
         area,
@@ -1311,6 +1318,18 @@ mod tests {
         assert_eq!(
             read(&whole).unwrap(),
             Some(ControlRecord::VideoSnapshot(all))
+        );
+        // An area that ends past the largest frame is read: the answer to
+        // it is Failed, and the session stays.
+        let mut far = snapshot;
+        far[4..6].fill(0xff);
+        let far_request = SnapshotRequest {
+            area: Some(rect(u16::MAX, 50, 640, 360)),
+            ..request
+        };
+        assert_eq!(
+            read(&far).unwrap(),
+            Some(ControlRecord::VideoSnapshot(far_request))
         );
         // An area without a width, and a short payload.
         let mut bad = snapshot;

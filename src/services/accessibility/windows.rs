@@ -195,7 +195,7 @@ fn controls(tree: &mut Tree, window: HWND) -> windows::core::Result<bool> {
     let class = text(|buffer| unsafe { GetClassNameW(window, buffer) });
     let whole = match class.starts_with("SAL") {
         true => None,
-        false => whole_window(&automation, &root),
+        false => whole_window(&automation, &root, tree),
     };
     let mut walk = Walk {
         tree,
@@ -247,12 +247,14 @@ fn request(
 fn whole_window(
     automation: &IUIAutomation2,
     root: &IUIAutomationElement,
+    tree: &Tree,
 ) -> Option<IUIAutomationElement> {
     let request = request(automation, TreeScope_Subtree, AutomationElementMode_None).ok()?;
     let started = Instant::now();
     let mut cached = unsafe { root.BuildUpdatedCache(&request) };
     for _ in 1..FETCH_ATTEMPTS {
-        if cached.is_ok() || started.elapsed() > FETCH_RETRY_WITHIN {
+        // A fetch that starts after the time of the read holds the answer.
+        if cached.is_ok() || started.elapsed() > FETCH_RETRY_WITHIN || tree.is_full() {
             break;
         }
         thread::sleep(FETCH_RETRY);

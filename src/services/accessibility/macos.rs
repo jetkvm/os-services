@@ -295,6 +295,11 @@ impl Focus {
     /// menus, only an open one is walked: the closed menus of an
     /// application hold more items than its windows hold controls.
     fn walk(&self, walk: &mut Walk) {
+        // A slow application can use the time of the read to say which
+        // window has the focus.
+        if walk.tree.is_full() {
+            return walk.tree.cut_short();
+        }
         let menus = match attribute(&self.application, "AXMenuBar") {
             Ok(bar) => walk.children(&bar, 1),
             Err(error) => error != AX_CANNOT_COMPLETE,

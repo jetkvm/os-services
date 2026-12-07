@@ -124,15 +124,17 @@ impl Picture {
             for column in 0..width {
                 let columns = from(area.x, area.width, column, width)
                     ..from(area.x, area.width, column + 1, width);
-                let mut sum = [0_u32; RGB_BYTES];
+                // One pixel of the image can cover a whole 8K scanout, whose
+                // sum does not fit 32 bits.
+                let mut sum = [0_u64; RGB_BYTES];
                 for y in rows.clone() {
                     for x in columns.clone() {
                         let pixel = self.rgb(x, y);
                         (0..RGB_BYTES)
-                            .for_each(|channel| sum[channel] += u32::from(pixel[channel]));
+                            .for_each(|channel| sum[channel] += u64::from(pixel[channel]));
                     }
                 }
-                let count = (rows.len() * columns.len()) as u32;
+                let count = (rows.len() * columns.len()) as u64;
                 image.extend(sum.map(|channel| ((channel + count / 2) / count) as u8));
             }
         }
@@ -534,8 +536,13 @@ mod tests {
             (whole[0].area, whole[0].size),
             (rect(0, 0, 64, 48), (64, 48))
         );
-        // One pixel past the right edge, and past the bottom edge.
-        for outside in [rect(33, 0, 32, 48), rect(0, 25, 64, 24)] {
+        // One pixel past the right edge, past the bottom edge, and past
+        // the largest number of a field.
+        for outside in [
+            rect(33, 0, 32, 48),
+            rect(0, 25, 64, 24),
+            rect(u16::MAX, 0, 1, 1),
+        ] {
             assert!(answer(&request(Some(outside), (0, 0)), false, &picture).is_err());
         }
     }
