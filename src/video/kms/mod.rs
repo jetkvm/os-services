@@ -78,9 +78,7 @@ pub struct KmsPipeline {
     last_idr: Option<Instant>,
     stages: StageWindow,
     snapshots: Snapshots,
-    /// While a snapshot waits: when the scanout was last read for it, and
-    /// the fingerprint of its pixels then.
-    sampled: Option<(Instant, u64)>,
+    samples: Samples,
 }
 
 impl KmsPipeline {
@@ -98,7 +96,7 @@ impl KmsPipeline {
             last_idr: None,
             stages: StageWindow::new(),
             snapshots: Snapshots::new(),
-            sampled: None,
+            samples: Samples::default(),
         }
     }
 
@@ -308,19 +306,18 @@ impl KmsPipeline {
         true
     }
 
-    /// While a snapshot waits, reads the scanout each STILL_SAMPLE and says
-    /// when its pixels changed. The read leaves out the pointer: that saves
-    /// a cursor read, and a pointer that only moves does not count as a
-    /// change. A read that fails ends the request.
+    /// While a snapshot waits for a still picture, reads the scanout each
+    /// STILL_SAMPLE, and once more when the wait is over, and says when its
+    /// pixels changed. The read leaves out the pointer: that saves a cursor
+    /// read, and a pointer that only moves does not count as a change. A
+    /// read that fails ends the request.
     fn watch_picture(&mut self) {
-        if !self.snapshots.is_waiting() {
-            self.sampled = None;
+        let Some(due) = self.snapshots.watch() else {
+            self.samples = Samples::default();
             return;
-        }
-        if self
-            .sampled
-            .is_some_and(|(at, _)| at.elapsed() < STILL_SAMPLE)
-        {
+        };
+        let now = Instant::now();
+        if !self.samples.wants(now, due) {
             return;
         }
         let Some(live) = self.live.as_mut() else {
@@ -329,11 +326,9 @@ impl KmsPipeline {
         let Some(pixels) = live.capture.snapshot(false) else {
             return self.snapshots.read_failed();
         };
-        let print = fingerprint(&pixels);
-        if self.sampled.is_some_and(|(_, last)| last != print) {
+        if self.samples.add(now, fingerprint(&pixels)) {
             self.snapshots.picture_changed();
         }
-        self.sampled = Some((Instant::now(), print));
     }
 
     /// Answers the snapshot request whose wait is over, from a read of the
@@ -502,6 +497,32 @@ fn wait_for_scanout<T>(
             return attempt;
         }
         wire.wait_serving_replies(SCANOUT_POLL);
+    }
+}
+
+/// The reads of the scanout for a snapshot that waits for a still picture.
+#[derive(Default)]
+struct Samples {
+    /// When the scanout was last read, and the fingerprint of its pixels.
+    last: Option<(Instant, u64)>,
+}
+
+impl Samples {
+    /// Whether to read the scanout at `now`. A wait that is `due` ends on a
+    /// read from now, so that the picture is known until the end.
+    fn wants(&self, now: Instant, due: bool) -> bool {
+        due || self
+            .last
+            .is_none_or(|(at, _)| now.duration_since(at) >= STILL_SAMPLE)
+    }
+
+    /// Keeps a read, and tells whether the picture counts as changed. The
+    /// first read has no read before it to compare with, so the time
+    /// without a change starts at it.
+    fn add(&mut self, now: Instant, print: u64) -> bool {
+        let changed = self.last.is_none_or(|(_, last)| last != print);
+        self.last = Some((now, print));
+        changed
     }
 }
 
@@ -712,5 +733,22 @@ mod tests {
         traded[..8].rotate_left(4);
         assert_ne!(fingerprint(&changed), fingerprint(&picture));
         assert_ne!(fingerprint(&traded), fingerprint(&picture));
+    }
+
+    /// A wait that ends before two reads were compared must not report a
+    /// still picture. The first read starts the time without a change, and
+    /// a wait that is over gets a read at once.
+    #[test]
+    fn the_first_read_counts_as_a_change_and_a_due_wait_is_read_at_once() {
+        let start = Instant::now();
+        let mut samples = Samples::default();
+        assert!(samples.wants(start, false));
+        assert!(samples.add(start, 7));
+        let soon = start + STILL_SAMPLE / 2;
+        assert!(!samples.wants(soon, false));
+        assert!(samples.wants(soon, true));
+        assert!(!samples.add(soon, 7));
+        assert!(samples.wants(soon + STILL_SAMPLE, false));
+        assert!(samples.add(soon + STILL_SAMPLE, 8));
     }
 }

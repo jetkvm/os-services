@@ -285,10 +285,14 @@ impl Snapshots {
         self.changed = Instant::now();
     }
 
-    /// A request waits for its picture.
+    /// Whether the wait of the request is over, for a pipeline that must
+    /// read the picture to see a change. None without a request, and for a
+    /// request that does not wait for a still picture.
     #[cfg(target_os = "linux")]
-    pub fn is_waiting(&self) -> bool {
-        self.waiting.is_some()
+    pub fn watch(&self) -> Option<bool> {
+        let wait = self.waiting.as_ref()?.wait;
+        let (end, _) = wait.end(self.changed);
+        (!wait.settle.is_zero()).then(|| Instant::now() >= end)
     }
 
     /// How long the pipeline can wait until it calls `serve`. None without
