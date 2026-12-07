@@ -70,6 +70,10 @@ libc = "0.2"
 sequoia-openpgp = { version = "2.4", default-features = false, features = ["crypto-openssl"] }
 openssl-sys = { version = "0.9", features = ["vendored"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf", "std"] }
+# The accessibility service reads AT-SPI over D-Bus. `default-rt` runs the
+# connection on zbus's own small runtime, without tokio; `zbus::block_on`
+# waits for each call.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
@@ -81,7 +85,7 @@ security-framework = "3"
 # The clipboard's concealed-content check lists the offered types, which
 # arboard does not expose. arboard uses the same crates.
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["randr"] }
 wl-clipboard-rs = "0.9"
 wayland-client = "0.31"
 

@@ -350,7 +350,7 @@ impl<'a> ControlLink<'a> {
     /// no message: a KVM that does not know the service does not name it in
     /// session.config.
     pub fn register_accessibility(&self, worker: &Worker) {
-        if accessibility::SUPPORTED && self.accessibility_enabled {
+        if accessibility::supported() && self.accessibility_enabled {
             accessibility::allowed_by_kvm();
             worker.register(crate::protocol::Registration::Accessibility { tree: true });
         }
@@ -401,7 +401,7 @@ impl<'a> ControlLink<'a> {
         if self.accessibility_enabled != settings.accessibility_enabled {
             self.accessibility_enabled = settings.accessibility_enabled;
             // The service is withdrawn from a KVM that allowed it before.
-            if accessibility::SUPPORTED && !self.accessibility_enabled {
+            if accessibility::supported() && !self.accessibility_enabled {
                 worker.register(crate::protocol::Registration::Accessibility { tree: false });
             }
             self.register_accessibility(worker);

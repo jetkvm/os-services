@@ -492,12 +492,12 @@ fn bounds_of(rect: RECT) -> Bounds {
 
 /// The rectangle of a display in the coordinates of the controls: pixels,
 /// because the program is aware of the DPI of each monitor.
-pub fn display_bounds(display: &crate::video::display::Display) -> Bounds {
+pub fn display_bounds(display: &crate::video::display::Display) -> Result<Bounds, String> {
     let (x, y) = display.origin();
-    Bounds {
+    Ok(Bounds {
         x,
         y,
         width: display.width() as i32,
         height: display.height() as i32,
-    }
+    })
 }

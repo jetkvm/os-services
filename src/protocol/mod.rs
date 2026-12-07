@@ -111,7 +111,6 @@ const UPDATE_MAX_CHUNK: usize = FILE_MAX_CHUNK;
 /// The longest release version update.begin carries.
 const UPDATE_MAX_VERSION: usize = 64;
 /// accessibility.tree carries eight fixed bytes before the records.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const ACCESSIBILITY_MAX_RECORD_BYTES: usize = MAX_CONTROL_PAYLOAD - 8;
 /// The most element records the KVM can ask for in one accessibility.get.
 pub const ACCESSIBILITY_MAX_ELEMENTS: u16 = 4096;
@@ -447,9 +446,7 @@ pub enum UpdateReply {
     },
 }
 
-// A Linux build has no reader of the controls, so it makes no tree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub enum AccessibilityStatus {
     Ok = 0,
     Unsupported = 1,
@@ -481,7 +478,6 @@ pub struct ElementState {
 /// One record of a accessibility.tree: a window on the captured display, or a control
 /// of the focused window.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub enum AccessibilityRecord {
     Window {
         focused: bool,
@@ -502,7 +498,6 @@ pub enum AccessibilityRecord {
 
 impl AccessibilityRecord {
     /// The bytes the record takes in a accessibility.tree.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     pub fn encoded_len(&self) -> usize {
         const FIXED: usize = 12;
         match self {

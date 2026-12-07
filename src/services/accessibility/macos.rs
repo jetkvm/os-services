@@ -569,6 +569,8 @@ fn bounds_of(rect: CGRect) -> Bounds {
 }
 
 /// The rectangle of a display in the coordinates of the controls: points.
-pub fn display_bounds(display: &crate::video::display::Display) -> Bounds {
-    bounds_of(core_graphics::display::CGDisplay::new(display.id()).bounds())
+pub fn display_bounds(display: &crate::video::display::Display) -> Result<Bounds, String> {
+    Ok(bounds_of(
+        core_graphics::display::CGDisplay::new(display.id()).bounds(),
+    ))
 }

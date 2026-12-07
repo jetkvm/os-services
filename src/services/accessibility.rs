@@ -9,15 +9,17 @@
 //! keyboard. The KVM allows the service with `accessibility_enabled` in
 //! session.config.
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-// Linux builds the tree for its tests only.
-#[cfg(any(target_os = "macos", windows, test))]
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod tree;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(windows)]
@@ -25,15 +27,24 @@ use windows as platform;
 
 use crate::protocol::{AccessibilityRequest, AccessibilityStatus, AccessibilityTree};
 
-/// This build can read the controls of the target.
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", windows));
+/// This build can read the controls of the target. On Linux it can only on
+/// an X11 session: on Wayland, AT-SPI gives no positions on the screen.
+#[cfg(not(target_os = "linux"))]
+pub fn supported() -> bool {
+    cfg!(any(target_os = "macos", windows))
+}
+#[cfg(target_os = "linux")]
+pub use linux::on_x11 as supported;
 
 /// Prepares the target for the service when the KVM allows it. On macOS
 /// the user must allow the program to read other applications, and this
-/// asks for it.
+/// asks for it. On Linux, this tells the applications that a reader is
+/// present.
 pub fn allowed_by_kvm() {
     #[cfg(target_os = "macos")]
     platform::ask_for_access();
+    #[cfg(target_os = "linux")]
+    platform::announce_client();
 }
 
 /// Answers accessibility.get through `reply`, with one or more messages.
@@ -47,8 +58,8 @@ pub fn get(
     enabled: bool,
     reply: impl Fn(AccessibilityTree) + Send + 'static,
 ) {
-    #[cfg(any(target_os = "macos", windows))]
-    if enabled {
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    if enabled && supported() {
         return reader::start(request, picked, reply);
     }
     let _ = (picked, enabled);
@@ -69,7 +80,7 @@ fn refusal(request_id: u32, status: AccessibilityStatus) -> AccessibilityTree {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod reader {
     use super::{
         platform, refusal,
@@ -165,7 +176,7 @@ mod reader {
             .select(displays)
             .map_err(|error| error.to_string())?
             .ok_or("the display is not connected")?;
-        Ok(platform::display_bounds(&display))
+        platform::display_bounds(&display)
     }
 }
 

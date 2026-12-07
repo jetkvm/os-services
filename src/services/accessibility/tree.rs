@@ -21,7 +21,7 @@ const MAX_WINDOWS: usize = 64;
 
 /// A rectangle in the coordinates of the platform's accessibility
 /// interface: points on macOS and pixels on Windows, both from the top left
-/// corner of the main display.
+/// corner of the main display, and pixels of the X screen on Linux.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bounds {
     pub x: i32,
@@ -91,8 +91,8 @@ pub enum Next {
 /// Why a read gave no tree.
 pub enum Unread {
     /// The OS does not let this program read other applications. Windows
-    /// has no such permission.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// and Linux have no such permission.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Denied,
     Failed(String),
 }
