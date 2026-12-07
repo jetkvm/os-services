@@ -462,6 +462,9 @@ pub struct SessionSettings {
     /// and then pastes with Shift+Insert on Linux.
     #[serde(default)]
     pub clipboard_primary: bool,
+    /// Use video.config dimensions as capture limits for the current desktop.
+    #[serde(default)]
+    pub scale_capture_to_config: bool,
 }
 
 /// A record the KVM sends to the sender.
