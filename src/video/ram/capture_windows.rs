@@ -1,6 +1,9 @@
 //! Windows capture: the DXGI and GDI capturers (`dxgi`), the pointer
 //! overlay, and the frames an idle desktop still needs.
 //!
+//! DXGI delivers nothing while the desktop does not change, so an idle
+//! desktop sends its last frame again every `IDLE_REPEAT`.
+//!
 //! A capture starts on GDI, which delivers a full first frame even when the
 //! desktop is static, and moves to DXGI once that frame arrives. When Windows
 //! invalidates the DXGI duplication, for example for the lock screen, a UAC
@@ -270,14 +273,26 @@ impl Source {
         self.fresh_this_pass = true;
         self.last_fresh_capture = Instant::now();
         self.keyframe_pending = false;
+        self.clock.sent();
         Ok(nv12)
     }
 
     /// The frame an idle desktop sends, if any: the cached frame with the
-    /// pointer redrawn after it moved, or the cached frame as it is for a
-    /// pending keyframe request.
+    /// pointer redrawn after it moved or when the repeat is due, or the
+    /// cached frame as it is for a pending keyframe request.
     fn idle_frame(&mut self, worker: &Worker) -> Result<Option<IdleFrame>, Box<dyn Error>> {
-        if self.last_frame.is_empty() || (self.pointer_in_frame && !self.keyframe_pending) {
+        if self.last_frame.is_empty() {
+            return Ok(None);
+        }
+        let repeat = self.clock.repeat_due();
+        if repeat {
+            // The repeat is a redraw of a pointer that did not move.
+            self.cursor.invalidate();
+        }
+        // The cached frame goes out without a redraw for a keyframe request,
+        // and for a repeat when Windows drew the pointer into it.
+        let as_it_is = self.keyframe_pending || (repeat && self.pointer_in_frame);
+        if self.pointer_in_frame && !as_it_is {
             return Ok(None);
         }
         let mut nv12 = worker.take_buffer();
@@ -290,7 +305,7 @@ impl Source {
                     nv12.extend_from_slice(frame)
                 })?
                 .is_some();
-        if !redrawn && !self.keyframe_pending {
+        if !redrawn && !as_it_is {
             return Ok(None);
         }
         if !redrawn {
@@ -298,6 +313,7 @@ impl Source {
         }
         let resend = self.keyframe_pending && self.last_fresh_capture.elapsed() >= IDLE_DESKTOP;
         self.keyframe_pending = false;
+        self.clock.sent();
         Ok(Some(IdleFrame { nv12, resend }))
     }
 }

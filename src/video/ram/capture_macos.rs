@@ -10,13 +10,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Which frame goes to the worker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// A new capture.
+    Fresh,
+    /// The newest frame again. The worker keys it for an encoder that waits
+    /// for a frame; the repeat of an idle desktop is not keyed.
+    Again { keyed: bool },
+}
+
 pub struct Source {
     /// None between one display and the next.
     capture: Option<ScreenCapture>,
     layout: Nv12Layout,
     clock: FrameClock,
     /// The newest frame. ScreenCaptureKit delivers nothing while the screen
-    /// does not change, so an idle desktop sends this frame again.
+    /// does not change, so an idle desktop sends this frame again: for an
+    /// encoder that waits for one, and every `IDLE_REPEAT`.
     last: Option<Frame>,
     /// The encoder waits for a frame: the first one after a restart, or the
     /// answer to a keyframe request. An idle desktop sends `last`.
@@ -80,15 +91,16 @@ impl Source {
         let (capture_us, capture_wait) = self.clock.pass(started);
         match frame {
             Next::Frame(frame) => {
-                self.submit(worker, &frame, true, capture_us, capture_wait)?;
+                self.submit(worker, &frame, Sent::Fresh, capture_us, capture_wait)?;
                 self.last = Some(frame);
                 Ok(Captured::Frame)
             }
             Next::Idle => {
                 match self.last.take() {
-                    Some(frame) if self.owed => {
+                    Some(frame) if self.owed || self.clock.repeat_due() => {
+                        let again = Sent::Again { keyed: self.owed };
                         let submitted =
-                            self.submit(worker, &frame, false, capture_us, capture_wait);
+                            self.submit(worker, &frame, again, capture_us, capture_wait);
                         self.last = Some(frame);
                         submitted?;
                     }
@@ -107,14 +119,12 @@ impl Source {
         }
     }
 
-    /// Copies `frame` in the encoder's layout to the worker: a fresh capture,
-    /// or the newest frame again for an encoder that waits for one, which
-    /// the worker keys.
+    /// Copies `frame` in the encoder's layout to the worker.
     fn submit(
         &mut self,
         worker: &Worker,
         frame: &Frame,
-        fresh: bool,
+        sent: Sent,
         capture_us: u64,
         capture_wait: Duration,
     ) -> Result<(), Box<dyn Error>> {
@@ -123,6 +133,7 @@ impl Source {
         frame.copy_into(&mut nv12, &self.layout)?;
         self.sent = true;
         self.owed = false;
+        self.clock.sent();
         worker.submit(FrameJob {
             nv12,
             width: self.layout.width,
@@ -130,8 +141,8 @@ impl Source {
             capture_us,
             capture_wait,
             convert: started.elapsed(),
-            fresh,
-            keyframe_resend: !fresh,
+            fresh: sent == Sent::Fresh,
+            keyframe_resend: sent == Sent::Again { keyed: true },
         });
         Ok(())
     }
