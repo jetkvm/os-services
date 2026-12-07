@@ -726,11 +726,12 @@ Texts follow the fixed bytes. Each text has its length in bytes before it:
 |---|---|---:|---:|---|
 | Window | `application` | u8 | 64 | Name of the application that owns the window. |
 | Window | `title` | u16 | 256 | Title of the window. |
-| Element | `role` | u8 | 64 | What the element is, in the words of the OS: for example `Button`, `CheckBox`, `TextField` (macOS) or `Edit` (Windows). |
+| Element | `role` | u8 | 64 | What the element is, in the words of the OS: for example `Button`, `CheckBox`, `TextField` (macOS), `Edit` (Windows) or `push button` (Linux). |
 | Element | `name` | u16 | 256 | Label of the element. |
 | Element | `value` | u16 | 256 | Content of the element, for example the text in a text field. |
 
 - The sender registers the service only while `accessibility_enabled` is true in `session.config`. A KVM that does not send `accessibility_enabled` gets no message of this service. The KVM sends no answer to `accessibility.capabilities`.
+- A sender that cannot read the controls does not register the service. For example, a Linux sender registers it only on an X11 session.
 - The KVM names the picture that it works with: an image of the full display, of `picture_width` by `picture_height` pixels. Every rectangle of the request and of the answer is in pixels of this picture, from its top left corner. The sender converts from the units of the OS, so the KVM does no conversion.
 - The area is the part of the picture that the KVM asks about. An area of four zeros is the full picture. Another area has a width and a height that are not zero, and is inside the picture. The answer has only the windows and the elements that have a part in the area, and each rectangle is the part that is in the area.
 - The sender answers each `accessibility.get` with one or more `accessibility.tree` messages that have the same `request_id`. Each message except the last one has the more bit. All messages of one answer have the same `status` and truncated bit. A record is never split between two messages. An answer with a status other than OK is one message.

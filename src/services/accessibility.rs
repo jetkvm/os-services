@@ -145,7 +145,13 @@ mod reader {
                 );
                 return messages;
             }
-            Err(Unread::Denied) => AccessibilityStatus::Denied,
+            Err(Unread::Denied) => {
+                eprintln!(
+                    "ipkvm-os-services: accessibility not available: this build has no \
+                     Accessibility grant"
+                );
+                AccessibilityStatus::Denied
+            }
             Err(Unread::Failed(reason)) => {
                 eprintln!("ipkvm-os-services: accessibility failed: {reason}");
                 AccessibilityStatus::Failed

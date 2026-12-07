@@ -26,6 +26,8 @@ Run the installer. It installs the service for the current user, in `%LOCALAPPDA
 
 Without the permission, the KVM shows its HDMI capture.
 
+The [screen elements](#screen-elements) need one more permission.
+
 ## Linux
 
 1. Extract the `.tar.gz` file.
@@ -72,6 +74,18 @@ On Linux, the GPU encodes the video with VAAPI (Intel and AMD) or NVENC (NVIDIA,
 ### NVIDIA
 
 On the NVIDIA proprietary driver, the service sends video only in a Wayland session. In an X11 session, the KVM shows its HDMI capture.
+
+## Screen elements
+
+The KVM can read the windows on the display and the controls of the focused window as text. A program that operates the computer through the KVM, such as an AI agent, uses this text together with a screenshot. The KVM has a setting that turns this function on. The service only reads: the clicks and the keys come from the mouse and the keyboard of the KVM.
+
+| OS | What the service needs |
+|---|---|
+| Windows | Nothing more. |
+| macOS | The Accessibility permission. macOS asks for it when the KVM turns the function on. If you do not see the request, open **System Settings > Privacy & Security > Accessibility** and turn on **IP-KVM OS Services**. |
+| Linux | An X11 session, and applications that have AT-SPI, the accessibility interface of the Linux desktop. GTK, Qt and Chromium applications have it. On a Wayland session, the service does not offer the function, because AT-SPI gives no positions on the screen there. |
+
+On Linux, the service turns on the accessibility support of the desktop session when the KVM turns the function on, as a screen reader does. Some applications make their controls available only then.
 
 ## Allow the KVM
 

@@ -231,6 +231,44 @@ After this line, the log shows `Failed to created derived device context: -5`, `
 
 </details>
 
+## Screen elements
+
+<details>
+<summary><code>accessibility not available: this build has no Accessibility grant</code></summary>
+
+**Cause:** macOS did not give the Accessibility permission.
+
+**Fix:** Give the permission. See [Screen elements](install.md#screen-elements). If the app is already in the list, remove it and add it again.
+
+</details>
+
+<details>
+<summary><code>accessibility: no AT-SPI bus</code> or <code>accessibility: no controls: no AT-SPI bus</code></summary>
+
+**Cause:** Linux: the desktop session does not run the AT-SPI bus. The KVM gets the windows without their controls.
+
+**Fix:** Install the AT-SPI package of the distribution, for example `at-spi2-core` on Debian and Ubuntu. Then sign out and sign in again.
+
+</details>
+
+<details>
+<summary>The KVM gets no screen elements on Linux</summary>
+
+**Cause:** The desktop session is a Wayland session. The service offers the screen elements only on an X11 session.
+
+**Fix:** Sign in to an X11 session, if the desktop has one.
+
+</details>
+
+<details>
+<summary>An application shows a window and no controls</summary>
+
+**Cause:** The application does not give its controls to the accessibility interface of the OS, or it gives them only after the first read.
+
+**Fix:** Ask again. If the controls stay away, use the screenshot for this application.
+
+</details>
+
 ## Display and resolution
 
 <details>
