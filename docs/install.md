@@ -10,7 +10,8 @@ Each [release](https://github.com/jetkvm/os-services/releases/latest) has the in
 |---|---|
 | Windows | The `windows-x86_64-setup.exe` file |
 | macOS | The `macos-aarch64.dmg` file |
-| Linux | The `linux-x86_64.tar.gz` file, which contains the AppImage |
+| Linux x64 | The `linux-x86_64.tar.gz` file, which contains the AppImage |
+| Linux arm64 | The `linux-aarch64.tar.gz` file, which contains the AppImage |
 
 After you install the service, allow the KVM. See [Allow the KVM](#allow-the-kvm).
 

@@ -369,6 +369,7 @@ pub enum UpdatePackage {
     WindowsX86_64,
     MacosAarch64,
     LinuxX86_64AppImage,
+    LinuxAarch64AppImage,
 }
 
 impl UpdatePackage {
@@ -377,6 +378,7 @@ impl UpdatePackage {
             Self::WindowsX86_64 => "windows-x86_64",
             Self::MacosAarch64 => "macos-aarch64",
             Self::LinuxX86_64AppImage => "linux-x86_64-appimage",
+            Self::LinuxAarch64AppImage => "linux-aarch64-appimage",
         }
     }
 }

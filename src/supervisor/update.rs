@@ -12,6 +12,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The package of this build, as the wire names it. The four supported
+/// platforms each have a single form of the program; any other target uses
+/// the Linux x64 name, which is what the tests expect.
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+fn package() -> UpdatePackage {
+    if cfg!(windows) {
+        UpdatePackage::WindowsX86_64
+    } else if cfg!(target_os = "macos") {
+        UpdatePackage::MacosAarch64
+    } else if cfg!(target_arch = "aarch64") {
+        UpdatePackage::LinuxAarch64AppImage
+    } else {
+        UpdatePackage::LinuxX86_64AppImage
+    }
+}
+
 /// Where this sender is installed, when it can replace itself.
 #[derive(Clone, Debug)]
 pub struct Installation {
@@ -45,14 +69,18 @@ impl Installation {
     #[cfg(test)]
     pub fn for_test(staging: PathBuf) -> Self {
         Self {
-            package: UpdatePackage::LinuxX86_64AppImage,
+            package: package(),
             target: staging.clone(),
             staging,
         }
     }
 
     /// The same installation with its program at `target`.
-    #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     pub fn with_target(mut self, target: PathBuf) -> Self {
         self.target = target;
         self
@@ -213,7 +241,7 @@ mod platform {
         folder
             .join("uninstall.exe")
             .is_file()
-            .then_some((UpdatePackage::WindowsX86_64, folder))
+            .then_some((super::package(), folder))
     }
 
     pub fn staging_path(_: &Path) -> PathBuf {
@@ -324,7 +352,7 @@ mod platform {
         }
         let bundle = bundle()?;
         let _ = fs::remove_dir_all(staging_dir(&bundle));
-        Some((UpdatePackage::MacosAarch64, bundle))
+        Some((super::package(), bundle))
     }
 
     /// launchd names the agent's job in XPC_SERVICE_NAME and is its parent.
@@ -566,7 +594,10 @@ mod platform {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod platform {
     use super::{Error, Path, PathBuf, UpdatePackage};
     use crate::supervisor::{installed, keeper, publisher, run, unit_files};
@@ -582,7 +613,7 @@ mod platform {
     pub fn current() -> Option<(UpdatePackage, PathBuf)> {
         let target =
             installed::current().or_else(|| std::env::var_os("APPIMAGE").map(PathBuf::from))?;
-        Some((UpdatePackage::LinuxX86_64AppImage, target))
+        Some((super::package(), target))
     }
 
     /// The staging file is in the folder. For an AppImage it is next to the
@@ -651,7 +682,8 @@ mod platform {
 #[cfg(not(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64")
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64")
 )))]
 mod platform {
     use super::{Error, Path, PathBuf, UpdatePackage};

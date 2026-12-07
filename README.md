@@ -28,7 +28,7 @@ The service and the [IP-KVM OS Services protocol](PROTOCOL.md) are vendor-neutra
   |---|---|---|
   | Windows 11 | x64 | Intel Quick Sync, NVIDIA NVENC or AMD AMF |
   | macOS 12.3 or later | Apple silicon | VideoToolbox |
-  | Linux with KMS | x64 | VAAPI (Intel or AMD graphics), or NVENC (NVIDIA proprietary driver, Wayland only). If the VAAPI driver has no H.264 encoder, the CPU encodes with OpenH264. |
+  | Linux with KMS | x64 or arm64 | VAAPI (Intel or AMD graphics), or NVENC (NVIDIA proprietary driver, Wayland only). If the VAAPI driver has no H.264 encoder, the CPU encodes with OpenH264. |
 
 ## Install
 
@@ -56,7 +56,7 @@ To remove, run this command, then move the app to the Trash:
 
 ### Linux
 
-1. Extract `linux-x86_64.tar.gz` and open the AppImage. The service installs itself in `~/.local/share/ipkvm-os-services`.
+1. Extract `linux-x86_64.tar.gz` (x64) or `linux-aarch64.tar.gz` (arm64) and open the AppImage. The service installs itself in `~/.local/share/ipkvm-os-services`.
 2. At **Allow this KVM?**, compare the fingerprints and click **Allow**.
 3. At **Allow USB access?**, click **Allow USB Access** and enter an administrator password.
 4. Sign out and sign in again, so that screen capture works.

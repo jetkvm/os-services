@@ -16,7 +16,7 @@ set -Eeuo pipefail
 VERSION="$1"
 ASSETS="$2"
 OUTPUT="$3"
-INSTALLERS=(windows-x86_64-setup.exe macos-aarch64.dmg linux-x86_64.tar.gz)
+INSTALLERS=(windows-x86_64-setup.exe macos-aarch64.dmg linux-x86_64.tar.gz linux-aarch64.tar.gz)
 README="$(dirname "${BASH_SOURCE[0]}")/../packaging/installer-readme.txt"
 
 command -v xorriso >/dev/null 2>&1 || { echo "Error: Missing required command: xorriso" >&2; exit 1; }

@@ -13,8 +13,9 @@ macOS
   3. Open IP-KVM OS Services from Applications.
 
 Linux
-  The AppImage is in a .tar.gz archive, which keeps it executable.
-  1. Copy the .tar.gz file from the disc to your home folder.
+  The AppImage is in a .tar.gz archive (linux-x86_64 for x64, linux-aarch64
+  for arm64), which keeps it executable.
+  1. Copy the .tar.gz file for your machine from the disc to your home folder.
   2. Extract it: in the file manager, select Extract Here, or run
      "tar -xzf <file>.tar.gz".
   3. Open the extracted .AppImage file.

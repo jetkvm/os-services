@@ -896,6 +896,14 @@ mod tests {
         );
         assert_eq!(&update.payload[..4], [1, 0, 0, 0]);
         assert_eq!(&update.payload[4..], b"macos-aarch64");
+        let linux_x86_64 =
+            registration(&Registration::Update(UpdatePackage::LinuxX86_64AppImage)).unwrap();
+        assert_eq!(&linux_x86_64.payload[..4], [1, 0, 0, 0]);
+        assert_eq!(&linux_x86_64.payload[4..], b"linux-x86_64-appimage");
+        let linux_aarch64 =
+            registration(&Registration::Update(UpdatePackage::LinuxAarch64AppImage)).unwrap();
+        assert_eq!(&linux_aarch64.payload[..4], [1, 0, 0, 0]);
+        assert_eq!(&linux_aarch64.payload[4..], b"linux-aarch64-appimage");
     }
 
     #[test]

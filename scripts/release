@@ -253,7 +253,7 @@ elif [[ "$REMOTE_COMMIT" != "$COMMIT" ]]; then
 fi
 
 title "CI builds"
-echo "Waiting for the Windows, Linux and macOS (arm64) builds of $TAG."
+echo "Waiting for the Windows, Linux (x64, arm64) and macOS (arm64) builds of $TAG."
 RUN_ID=""
 for _ in {1..30}; do
   RUN_ID="$(gh run list --workflow "$WORKFLOW" --commit "$COMMIT" --event push --limit 20 \
@@ -269,38 +269,45 @@ ARTIFACTS="$WORK/artifacts"
 ASSETS="$WORK/github"
 rm -rf "$WORK"
 mkdir -p "$ARTIFACTS" "$ASSETS"
-gh run download "$RUN_ID" --dir "$ARTIFACTS" --name windows-x86_64 --name linux-x86_64 --name macos-arm64
+gh run download "$RUN_ID" --dir "$ARTIFACTS" \
+  --name windows-x86_64 --name linux-x86_64 --name linux-aarch64 --name macos-arm64
 
 title "Artifact checksums"
 mapfile -t sums < <(find "$ARTIFACTS" -name SHA256SUMS -type f)
-[[ "${#sums[@]}" == 3 ]] || fail "Expected checksums from three builds, found ${#sums[@]}"
+[[ "${#sums[@]}" == 4 ]] || fail "Expected checksums from four builds, found ${#sums[@]}"
 for file in "${sums[@]}"; do verify_checksums "$file"; done
 
 title "Release assets"
 stage_asset '*.exe' windows-x86_64-setup.exe
 stage_asset '*.dmg' macos-aarch64.dmg
 stage_asset '*arm64*.app.tar.gz' macos-aarch64.app.tar.gz
-stage_asset '*.AppImage' linux-x86_64.AppImage
+stage_asset '*_amd64.AppImage' linux-x86_64.AppImage
+stage_asset '*_aarch64.AppImage' linux-aarch64.AppImage
 # The AppImage of a release carries its signature in itself; a dev release
 # has none. The signature goes in before the hashes and the detached
 # signature of the file are made.
-$DEV || sign_appimage "$ASSETS/IP-KVM-OS-Services_${VERSION}_linux-x86_64.AppImage"
+for arch in linux-x86_64 linux-aarch64; do
+  $DEV || sign_appimage "$ASSETS/IP-KVM-OS-Services_${VERSION}_${arch}.AppImage"
+done
 # The KVM installs these packages; the DMG is installed by hand. The KVM
 # checks the signature of each package of a release, as it does for the
 # firmware; a dev release has none.
-KVM_PACKAGES=(windows-x86_64-setup.exe macos-aarch64.app.tar.gz linux-x86_64.AppImage)
+KVM_PACKAGES=(windows-x86_64-setup.exe macos-aarch64.app.tar.gz linux-x86_64.AppImage linux-aarch64.AppImage)
 if ! $DEV; then
   for suffix in "${KVM_PACKAGES[@]}"; do sign_file "$ASSETS/IP-KVM-OS-Services_${VERSION}_$suffix"; done
 fi
-# The Linux installer for a person: the AppImage, executable, alone in a
+# The Linux installers for a person: each AppImage, executable, alone in a
 # .tar.gz. A browser download or a copy from the disc loses the execute
 # permission; the archive keeps it, so the AppImage runs after "Extract
 # Here". The KVM installs the bare AppImage.
-APPIMAGE_NAME="IP-KVM-OS-Services_${VERSION}_linux-x86_64.AppImage"
-mkdir -p "$WORK/linux-archive"
-cp "$ASSETS/$APPIMAGE_NAME" "$WORK/linux-archive/"
-chmod 0755 "$WORK/linux-archive/$APPIMAGE_NAME"
-tar -czf "$ASSETS/IP-KVM-OS-Services_${VERSION}_linux-x86_64.tar.gz" -C "$WORK/linux-archive" "$APPIMAGE_NAME"
+for arch in linux-x86_64 linux-aarch64; do
+  APPIMAGE_NAME="IP-KVM-OS-Services_${VERSION}_${arch}.AppImage"
+  rm -rf "$WORK/linux-archive"
+  mkdir -p "$WORK/linux-archive"
+  cp "$ASSETS/$APPIMAGE_NAME" "$WORK/linux-archive/"
+  chmod 0755 "$WORK/linux-archive/$APPIMAGE_NAME"
+  tar -czf "$ASSETS/IP-KVM-OS-Services_${VERSION}_${arch}.tar.gz" -C "$WORK/linux-archive" "$APPIMAGE_NAME"
+done
 
 title "Installer ISO"
 # A KVM mounts this ISO on a computer without OS Services, so its user can
@@ -341,7 +348,8 @@ jq -e --arg version "$VERSION" 'all(.releases[]; .version != $version)' "$CURREN
 PACKAGES="$(jq -s 'add' \
   <(index_package windows-x86_64 windows-x86_64-setup.exe) \
   <(index_package macos-aarch64 macos-aarch64.app.tar.gz) \
-  <(index_package linux-x86_64-appimage linux-x86_64.AppImage))"
+  <(index_package linux-x86_64-appimage linux-x86_64.AppImage) \
+  <(index_package linux-aarch64-appimage linux-aarch64.AppImage))"
 jq --arg version "$VERSION" --argjson packages "$PACKAGES" \
   '.releases += [{version: $version, packages: $packages}]' "$CURRENT" > "$INDEX"
 $DEV || sign_file "$INDEX"
@@ -400,7 +408,8 @@ done
 # The DMG and the Linux .tar.gz, which a person installs by hand and the KVM
 # does not, and the installer ISO that holds them.
 for name in "IP-KVM-OS-Services_${VERSION}_macos-aarch64.dmg" \
-  "IP-KVM-OS-Services_${VERSION}_linux-x86_64.tar.gz" "$ISO_NAME"; do
+  "IP-KVM-OS-Services_${VERSION}_linux-x86_64.tar.gz" \
+  "IP-KVM-OS-Services_${VERSION}_linux-aarch64.tar.gz" "$ISO_NAME"; do
   rclone copyto "$ASSETS/$name" "$R2/$VERSION/$name" --immutable --progress
   check_published "$VERSION/$name" "$ASSETS/$name"
 done
