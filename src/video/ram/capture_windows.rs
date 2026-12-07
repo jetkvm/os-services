@@ -154,7 +154,6 @@ impl Source {
     pub fn stream_reset(&mut self) -> Result<(), Box<dyn Error>> {
         self.dxgi_retry_at = None;
         self.restart();
-        self.cursor.reset();
         self.capturer
             .as_mut()
             .expect("capture is open")
@@ -232,18 +231,28 @@ impl Source {
         }
     }
 
+    /// Takes the size and the origin of the display. The cached frame of a
+    /// display of the same size stays: a new capturer can deliver nothing
+    /// while the desktop does not change, and the idle desktop still sends
+    /// that frame. A frame of another size is not a picture of this display.
     fn bind(&mut self, display: &Display) {
-        self.width = display.width();
-        self.height = display.height();
+        let size = (display.width(), display.height());
+        if size == (self.width, self.height) {
+            // The pointer is drawn again at its place from the new origin.
+            self.cursor.invalidate();
+        } else {
+            (self.width, self.height) = size;
+            self.restart();
+        }
         self.origin = display.origin();
-        self.cursor.reset();
     }
 
-    /// A new frame epoch: the cached frame is stale and a first frame is
-    /// awaited again.
+    /// A new frame epoch: the cached frame is stale, the pointer overlay has
+    /// no frame to draw on, and a first frame is awaited again.
     fn restart(&mut self) {
         self.last_frame.clear();
         self.clock.restart();
+        self.cursor.reset();
     }
 
     fn layout(&self) -> Nv12Layout {
@@ -295,22 +304,25 @@ impl Source {
         if self.pointer_in_frame && !as_it_is {
             return Ok(None);
         }
-        let mut nv12 = worker.take_buffer();
-        nv12.clear();
+        // A buffer leaves the worker's pool only for a frame that goes out.
+        let copy = |frame: &[u8]| {
+            let mut nv12 = worker.take_buffer();
+            nv12.clear();
+            nv12.extend_from_slice(frame);
+            nv12
+        };
         let (layout, origin) = (self.layout(), self.origin);
-        let redrawn = !self.pointer_in_frame
-            && self
-                .cursor
-                .draw(false, layout, origin, &mut self.last_frame, |frame| {
-                    nv12.extend_from_slice(frame)
-                })?
-                .is_some();
-        if !redrawn && !as_it_is {
-            return Ok(None);
-        }
-        if !redrawn {
-            nv12.extend_from_slice(&self.last_frame);
-        }
+        let redrawn = if self.pointer_in_frame {
+            None
+        } else {
+            self.cursor
+                .draw(false, layout, origin, &mut self.last_frame, copy)?
+        };
+        let nv12 = match redrawn {
+            Some(nv12) => nv12,
+            None if as_it_is => copy(&self.last_frame),
+            None => return Ok(None),
+        };
         let resend = self.keyframe_pending && self.last_fresh_capture.elapsed() >= IDLE_DESKTOP;
         self.keyframe_pending = false;
         self.clock.sent();
