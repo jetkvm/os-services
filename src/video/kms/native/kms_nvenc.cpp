@@ -501,6 +501,17 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
   return -8;
 }
 
+// Reads the current scanout into `out` (KmsCapture::snapshot), with the
+// cursor when `pointer` is not 0. A cursor that cannot be read is left out.
+int32_t kms_nvenc_snapshot(void *handle, uint8_t *out, size_t len,
+                           int32_t pointer) {
+  auto self = static_cast<NvencPipeline *>(handle);
+  drmtap_cursor_info cursor = {};
+  if (pointer && self->hw_cursor.read(self->capture, cursor) < 0)
+    cursor = {};
+  return self->capture.snapshot(out, len, cursor);
+}
+
 // The encoder the pipeline opened.
 const char *kms_nvenc_encoder_name(void *handle) {
   return static_cast<NvencPipeline *>(handle)->encoder_name.c_str();

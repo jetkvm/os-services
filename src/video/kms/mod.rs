@@ -11,7 +11,7 @@ pub use capture::{h265_enabled, probe, Backend, CaptureTarget, KmsFailure, Probe
 use super::{
     annex_b::unit_has_parameter_sets,
     display::Display,
-    snapshot::Snapshots,
+    snapshot::{Picture, Snapshots},
     telemetry::{FrameSample, StageWindow},
     within_idr_holdoff, Captured, Configured, EncoderRequest, FramePacer, Pipeline, QualityTarget,
     FIRST_FRAME_TIMEOUT,
@@ -42,6 +42,10 @@ const GOP_FRAMES: i32 = u16::MAX as i32;
 /// How long the worker waits for a command while no capture is live, before
 /// it steps again to ping.
 const IDLE_WAIT: Duration = Duration::from_millis(50);
+/// How often a snapshot that waits for a still picture reads the scanout to
+/// see whether it changed. The pull encodes a frame each interval whether
+/// the picture changed or not, so it cannot say.
+const STILL_SAMPLE: Duration = Duration::from_millis(50);
 
 /// The capture that is streaming, with the configuration it was announced
 /// under.
@@ -74,6 +78,9 @@ pub struct KmsPipeline {
     last_idr: Option<Instant>,
     stages: StageWindow,
     snapshots: Snapshots,
+    /// While a snapshot waits: when the scanout was last read for it, and
+    /// the fingerprint of its pixels then.
+    sampled: Option<(Instant, u64)>,
 }
 
 impl KmsPipeline {
@@ -91,6 +98,7 @@ impl KmsPipeline {
             last_idr: None,
             stages: StageWindow::new(),
             snapshots: Snapshots::new(),
+            sampled: None,
         }
     }
 
@@ -299,6 +307,51 @@ impl KmsPipeline {
         );
         true
     }
+
+    /// While a snapshot waits, reads the scanout each STILL_SAMPLE and says
+    /// when its pixels changed. The read leaves out the pointer: that saves
+    /// a cursor read, and a pointer that only moves does not count as a
+    /// change. A read that fails ends the request.
+    fn watch_picture(&mut self) {
+        if !self.snapshots.is_waiting() {
+            self.sampled = None;
+            return;
+        }
+        if self
+            .sampled
+            .is_some_and(|(at, _)| at.elapsed() < STILL_SAMPLE)
+        {
+            return;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let Some(pixels) = live.capture.snapshot(false) else {
+            return self.snapshots.read_failed();
+        };
+        let print = fingerprint(&pixels);
+        if self.sampled.is_some_and(|(_, last)| last != print) {
+            self.snapshots.picture_changed();
+        }
+        self.sampled = Some((Instant::now(), print));
+    }
+
+    /// Answers the snapshot request whose wait is over, from a read of the
+    /// scanout with the pointer. A read that fails ends the request.
+    fn serve_snapshot(&mut self) {
+        let mut failed = false;
+        let live = self.live.as_mut();
+        self.snapshots.serve(|| {
+            let capture = &mut live?.capture;
+            let (width, height) = (capture.width as usize, capture.height as usize);
+            let pixels = capture.snapshot(true);
+            failed = pixels.is_none();
+            Picture::bgrx(pixels?, width, height, width * 4)
+        });
+        if failed {
+            self.snapshots.read_failed();
+        }
+    }
 }
 
 impl Pipeline for KmsPipeline {
@@ -360,6 +413,7 @@ impl Pipeline for KmsPipeline {
     fn stop(&mut self) {
         self.live = None;
         self.frame_deadline = None;
+        self.snapshots.stream_stopped();
     }
 
     fn keyframe_request(&mut self) {
@@ -369,7 +423,10 @@ impl Pipeline for KmsPipeline {
     }
 
     fn snapshot(&mut self, request: SnapshotRequest, replier: ServiceReplier) {
-        self.snapshots.request(request, replier, false);
+        self.snapshots
+            .request(request, replier, self.live.is_some());
+        // A request that does not wait is answered now.
+        self.serve_snapshot();
     }
 
     /// One pull, with the liveness ping first: a pull can block for a frame
@@ -414,6 +471,8 @@ impl Pipeline for KmsPipeline {
                 self.fault.set(format!("kms capture/encode failed: {code}"));
             }
         }
+        self.watch_picture();
+        self.serve_snapshot();
         self.stages.maybe_report();
     }
 
@@ -444,6 +503,18 @@ fn wait_for_scanout<T>(
         }
         wire.wait_serving_replies(SCANOUT_POLL);
     }
+}
+
+/// A hash of the pixels of a scanout read, FNV-1a over 4-byte pixels. Each
+/// step maps the hash before it one to one, so a change of one pixel always
+/// changes the result.
+fn fingerprint(pixels: &[u8]) -> u64 {
+    pixels
+        .chunks_exact(4)
+        .fold(0xcbf2_9ce4_8422_2325, |hash, pixel| {
+            let pixel = u32::from_ne_bytes(pixel.try_into().expect("4 bytes"));
+            (hash ^ u64::from(pixel)).wrapping_mul(0x100_0000_01b3)
+        })
 }
 
 /// The streaming thread's side of KMS capture. The worker pulls frames from
@@ -627,5 +698,19 @@ mod tests {
         assert_eq!(kept.ok(), Some(false));
         assert_eq!(pipeline.quality, QualityTarget::default());
         assert!(wire_log.try_iter().next().is_none());
+    }
+
+    /// A snapshot that waits for a still picture sees a change only through
+    /// the fingerprint. A pixel that changes, and two pixels that trade
+    /// places, as in a scroll by one pixel, each give another fingerprint.
+    #[test]
+    fn a_changed_pixel_changes_the_fingerprint() {
+        let picture: Vec<u8> = (0..64).collect();
+        let mut changed = picture.clone();
+        changed[37] ^= 1;
+        let mut traded = picture.clone();
+        traded[..8].rotate_left(4);
+        assert_ne!(fingerprint(&changed), fingerprint(&picture));
+        assert_ne!(fingerprint(&traded), fingerprint(&picture));
     }
 }

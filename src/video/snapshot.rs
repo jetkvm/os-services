@@ -30,6 +30,7 @@ const STILL: Duration = Duration::from_millis(100);
 /// stream that has none yet.
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// How often a request that is due looks for the first frame.
+#[cfg(not(target_os = "linux"))]
 const FRAME_POLL: Duration = Duration::from_millis(20);
 /// Text stays sharp, and a 1920x1080 desktop takes a few messages.
 const QUALITY: u8 = 80;
@@ -284,8 +285,16 @@ impl Snapshots {
         self.changed = Instant::now();
     }
 
+    /// A request waits for its picture.
+    #[cfg(target_os = "linux")]
+    pub fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     /// How long the pipeline can wait until it calls `serve`. None without
-    /// a request.
+    /// a request. The Linux pipeline steps at the frame rate and needs no
+    /// wake.
+    #[cfg(not(target_os = "linux"))]
     pub fn due_in(&self) -> Option<Duration> {
         let waiting = self.waiting.as_ref()?;
         let (end, _) = waiting.wait.end(self.changed);
@@ -318,6 +327,15 @@ impl Snapshots {
     pub fn stream_stopped(&mut self) {
         if let Some(waiting) = self.waiting.take() {
             waiting.refuse(SnapshotStatus::Unavailable);
+        }
+    }
+
+    /// The pipeline could not read the picture: a request that waits gets
+    /// no image.
+    #[cfg(target_os = "linux")]
+    pub fn read_failed(&mut self) {
+        if let Some(waiting) = self.waiting.take() {
+            waiting.refuse(SnapshotStatus::Failed);
         }
     }
 

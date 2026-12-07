@@ -31,6 +31,7 @@ extern "C" {
         obj: *const c_void,
         force_idr: i32,
     ) -> i32;
+    fn kms_vaapi_snapshot(handle: *mut c_void, out: *mut u8, len: usize, pointer: i32) -> i32;
     fn kms_vaapi_encoder_name(handle: *mut c_void) -> *const c_char;
     fn kms_vaapi_destroy(handle: *mut c_void);
 
@@ -51,6 +52,7 @@ extern "C" {
         obj: *const c_void,
         force_idr: i32,
     ) -> i32;
+    fn kms_nvenc_snapshot(handle: *mut c_void, out: *mut u8, len: usize, pointer: i32) -> i32;
     fn kms_nvenc_encoder_name(handle: *mut c_void) -> *const c_char;
     fn kms_nvenc_destroy(handle: *mut c_void);
 }
@@ -64,6 +66,7 @@ struct Functions {
     dimensions: unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> i32,
     set_rate: unsafe extern "C" fn(*mut c_void, i32, i32) -> i32,
     next: unsafe extern "C" fn(*mut c_void, PacketCallback, *const c_void, i32) -> i32,
+    snapshot: unsafe extern "C" fn(*mut c_void, *mut u8, usize, i32) -> i32,
     encoder_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
     destroy: unsafe extern "C" fn(*mut c_void),
 }
@@ -73,6 +76,7 @@ const VAAPI: Functions = Functions {
     dimensions: kms_vaapi_dimensions,
     set_rate: kms_vaapi_set_rate,
     next: kms_vaapi_next,
+    snapshot: kms_vaapi_snapshot,
     encoder_name: kms_vaapi_encoder_name,
     destroy: kms_vaapi_destroy,
 };
@@ -82,6 +86,7 @@ const NVENC: Functions = Functions {
     dimensions: kms_nvenc_dimensions,
     set_rate: kms_nvenc_set_rate,
     next: kms_nvenc_next,
+    snapshot: kms_nvenc_snapshot,
     encoder_name: kms_nvenc_encoder_name,
     destroy: kms_nvenc_destroy,
 };
@@ -328,6 +333,22 @@ impl KmsEncoder {
             )
         };
         Pull::from_code(code)
+    }
+
+    /// Reads the current scanout as XRGB8888 rows of `width` * 4 bytes, with
+    /// the pointer on top when `pointer` is true. None when the read failed;
+    /// the log says why.
+    pub fn snapshot(&mut self, pointer: bool) -> Option<Vec<u8>> {
+        let mut pixels = vec![0; self.width as usize * self.height as usize * 4];
+        let code = unsafe {
+            (self.functions.snapshot)(
+                self.handle,
+                pixels.as_mut_ptr(),
+                pixels.len(),
+                pointer.into(),
+            )
+        };
+        (code == 0).then_some(pixels)
     }
 }
 

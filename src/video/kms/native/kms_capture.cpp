@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <utility>
 
 extern "C" {
+#include <drm_fourcc.h>
 #include <libavutil/error.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -57,6 +59,7 @@ Drmtap load_drmtap() {
   lib.list_displays = (decltype(lib.list_displays))resolve("drmtap_list_displays");
   lib.displays_changed = (decltype(lib.displays_changed))resolve("drmtap_displays_changed");
   lib.grab_desc = (decltype(lib.grab_desc))resolve("drmtap_grab_desc");
+  lib.grab_mapped = (decltype(lib.grab_mapped))resolve("drmtap_grab_mapped");
   lib.frame_release =
       (decltype(lib.frame_release))resolve("drmtap_frame_release");
   lib.get_cursor = (decltype(lib.get_cursor))resolve("drmtap_get_cursor");
@@ -81,6 +84,54 @@ Drmtap load_drmtap() {
     lib.handle = nullptr;
   }
   return lib;
+}
+
+// Copies the rows of a mapped grab into `out` as XRGB8888, width * 4 bytes a
+// row; alpha is not used. False for another format.
+bool copy_xrgb_rows(const drmtap_frame_info &frame, uint8_t *out) {
+  const bool bgr = frame.format == DRM_FORMAT_XBGR8888 ||
+                   frame.format == DRM_FORMAT_ABGR8888;
+  if (!bgr && frame.format != DRM_FORMAT_XRGB8888 &&
+      frame.format != DRM_FORMAT_ARGB8888)
+    return false;
+  const size_t row = size_t(frame.width) * 4;
+  for (uint32_t y = 0; y < frame.height; ++y) {
+    const auto *from =
+        static_cast<const uint8_t *>(frame.data) + size_t(y) * frame.stride;
+    uint8_t *to = out + y * row;
+    memcpy(to, from, row);
+    if (bgr) {
+      for (size_t x = 0; x < row; x += 4)
+        std::swap(to[x], to[x + 2]);
+    }
+  }
+  return true;
+}
+
+// Draws a visible cursor over `out`, `width` x `height` XRGB8888 pixels, as
+// the stream draws it: the image is premultiplied ARGB8888, and x and y are
+// its top left corner.
+void draw_cursor(uint8_t *out, int width, int height,
+                 const drmtap_cursor_info &cursor) {
+  if (!cursor.visible || !cursor.pixels)
+    return;
+  const int left = std::max(cursor.x, 0);
+  const int right = std::min(cursor.x + int(cursor.width), width);
+  const int top = std::max(cursor.y, 0);
+  const int bottom = std::min(cursor.y + int(cursor.height), height);
+  for (int y = top; y < bottom; ++y) {
+    for (int x = left; x < right; ++x) {
+      const uint32_t source = cursor.pixels[size_t(y - cursor.y) * cursor.width +
+                                            size_t(x - cursor.x)];
+      const uint32_t keep = 255 - (source >> 24);
+      uint8_t *pixel = out + (size_t(y) * width + size_t(x)) * 4;
+      for (int channel = 0; channel < 3; ++channel) {
+        const uint32_t value = ((source >> (8 * channel)) & 0xFF) +
+                               (pixel[channel] * keep + 127) / 255;
+        pixel[channel] = uint8_t(std::min(value, 255u));
+      }
+    }
+  }
 }
 
 } // namespace
@@ -241,6 +292,35 @@ int32_t KmsCapture::grab(KmsFrame &frame) {
 
 void KmsCapture::release(KmsFrame &frame) {
   lib->frame_release(ctx, &frame.info);
+}
+
+int32_t KmsCapture::snapshot(uint8_t *out, size_t len,
+                             const drmtap_cursor_info &cursor) {
+  if (len < size_t(width) * height * 4) {
+    LOG_ERROR("snapshot buffer too small");
+    return -1;
+  }
+  drmtap_frame_info frame = {};
+  if (lib->grab_mapped(ctx, &frame) < 0) {
+    log_drmtap_error(lib, ctx, "drmtap mapped grab failed");
+    return -1;
+  }
+  // A scanout of another size is a new display configuration, which the
+  // next pull finds.
+  const bool fits = int(frame.width) == width && int(frame.height) == height;
+  const bool copied = fits && copy_xrgb_rows(frame, out);
+  if (!fits)
+    LOG_ERROR("the mapped scanout is " + std::to_string(frame.width) + "x" +
+              std::to_string(frame.height) + ", not the capture's " +
+              std::to_string(width) + "x" + std::to_string(height));
+  else if (!copied)
+    LOG_ERROR("scanout format " + std::to_string(frame.format) +
+              " is not one a snapshot reads");
+  lib->frame_release(ctx, &frame);
+  if (!copied)
+    return -1;
+  draw_cursor(out, width, height, cursor);
+  return 0;
 }
 
 KmsCursor::~KmsCursor() {
