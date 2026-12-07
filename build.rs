@@ -5,6 +5,7 @@ mod vcpkg_layout;
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if target_os == "macos" {
         let sources = [
             "src/macos/event_loop.m",
@@ -46,14 +47,14 @@ fn main() {
         );
         println!("cargo:rerun-if-changed=packaging/windows/app.manifest");
     }
-    build_ffmpeg_users(&target_os);
+    build_ffmpeg_users(&target_os, &target_arch);
 }
 
 /// Compiles the native code that calls FFmpeg, and links FFmpeg from the
 /// vcpkg tree that `cargo xtask setup` installs: the KMS capture on Linux,
 /// the encoder wrapper on Windows and macOS.
-fn build_ffmpeg_users(target_os: &str) {
-    let installed = vcpkg_installed(target_os);
+fn build_ffmpeg_users(target_os: &str, target_arch: &str) {
+    let installed = vcpkg_installed(target_os, target_arch);
     println!(
         "cargo:rustc-link-search=native={}",
         installed.join("lib").display()
@@ -82,13 +83,13 @@ fn build_ffmpeg_users(target_os: &str) {
 
 /// The installed tree of the target's triplet, where `cargo xtask setup`
 /// puts it.
-fn vcpkg_installed(target_os: &str) -> PathBuf {
+fn vcpkg_installed(target_os: &str, target_arch: &str) -> PathBuf {
     println!("cargo:rerun-if-env-changed=VCPKG_ROOT");
     println!("cargo:rerun-if-changed=xtask/src/vcpkg_layout.rs");
     let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     vcpkg_layout::root(&repository, target_os)
         .join("installed")
-        .join(vcpkg_layout::triplet(target_os))
+        .join(vcpkg_layout::triplet(target_os, target_arch))
 }
 
 type Libraries = (&'static [&'static str], &'static [&'static str]);

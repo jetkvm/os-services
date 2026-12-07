@@ -49,6 +49,8 @@ impl Display {
             };
             for raw in outputs.into_iter().take(count.max(0) as usize) {
                 // The bridge terminates every name; skip one that is not.
+                // c_char is i8 on x86_64 and u8 on aarch64.
+                #[allow(clippy::unnecessary_cast)]
                 let bytes = raw.name.map(|c| c as u8);
                 let Ok(output) = CStr::from_bytes_until_nul(&bytes) else {
                     continue;

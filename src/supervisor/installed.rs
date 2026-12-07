@@ -181,7 +181,7 @@ fn unpack(image: &Path, work: &Path) -> Result<PathBuf, Box<dyn Error>> {
 }
 
 /// Fails unless the program is a file, not a link, that this user can
-/// execute, and an x86-64 ELF program.
+/// execute, and an ELF program for this build's machine.
 fn check_runnable(program: &Path) -> Result<(), Box<dyn Error>> {
     let metadata = fs::symlink_metadata(program)
         .map_err(|_| format!("the package holds no {}", program.display()))?;
@@ -193,16 +193,34 @@ fn check_runnable(program: &Path) -> Result<(), Box<dyn Error>> {
     }
     let mut head = Vec::new();
     fs::File::open(program)?.take(20).read_to_end(&mut head)?;
-    if !x86_64_program(&head) {
-        return Err(format!("{} is not an x86-64 program", program.display()).into());
+    if !elf_program(&head) {
+        return Err(format!(
+            "{} is not an ELF program for {}",
+            program.display(),
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86-64"
+            }
+        )
+        .into());
     }
     Ok(())
 }
 
-/// Whether an ELF header is a 64-bit little-endian file for x86-64: the
-/// magic number, the class, the byte order and the machine.
-fn x86_64_program(header: &[u8]) -> bool {
-    header.get(..6) == Some(b"\x7fELF\x02\x01".as_slice()) && header.get(18..20) == Some(&[62, 0])
+/// The ELF machine of this build, as the header names it.
+const ELF_MACHINE: u16 = if cfg!(target_arch = "aarch64") {
+    183
+} else {
+    62
+};
+
+/// Whether an ELF header is a 64-bit little-endian file for this build's
+/// machine: the magic number, the class, the byte order and the machine.
+/// 62 is x86-64, 183 is arm64.
+fn elf_program(header: &[u8]) -> bool {
+    header.get(..6) == Some(b"\x7fELF\x02\x01".as_slice())
+        && header.get(18..20) == Some(&ELF_MACHINE.to_le_bytes())
 }
 
 /// Moves the installed files aside and the new files into their place, or
@@ -379,13 +397,15 @@ mod tests {
     }
 
     #[test]
-    fn only_an_x86_64_program_file_is_runnable() {
+    fn only_an_elf_program_for_this_machine_is_runnable() {
         let root = Root::new("runnable");
         let files = root.files("files", "text");
         let program = files.join(PROGRAM_DIR).join("ipkvm-os-services");
         // The start of an ELF header: 64-bit, little-endian, an executable
-        // for machine 62 (x86-64).
-        let mut header = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0\x3e\0".to_vec();
+        // for this build's machine.
+        let machine = ELF_MACHINE.to_le_bytes();
+        let mut header = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0\x03\0".to_vec();
+        header.extend_from_slice(&machine);
         assert!(check_runnable(&program).is_err(), "a text file");
         fs::write(&program, &header).unwrap();
         check_runnable(&program).unwrap();
@@ -394,10 +414,18 @@ mod tests {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(check_runnable(&program).is_err(), "not executable");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        // Machine 183 is arm64.
-        header[18] = 183;
+        // The other machine: 62 is x86-64, 183 is arm64.
+        let other: u16 = if cfg!(target_arch = "aarch64") {
+            62
+        } else {
+            183
+        };
+        header[18..20].copy_from_slice(&other.to_le_bytes());
         fs::write(&program, &header).unwrap();
-        assert!(check_runnable(&program).is_err(), "arm64");
+        assert!(
+            check_runnable(&program).is_err(),
+            "the other machine is not this build's"
+        );
         assert!(check_runnable(&files.join("missing")).is_err());
     }
 }

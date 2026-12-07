@@ -570,7 +570,8 @@ In `update.capabilities`, bit 0 of `flags` is install, and the other bits are ze
 |---|---|
 | `windows-x86_64` | The Windows installer |
 | `macos-aarch64` | The macOS app bundle as a gzip-compressed tar archive |
-| `linux-x86_64-appimage` | The Linux AppImage |
+| `linux-x86_64-appimage` | The Linux AppImage, for x64 machines |
+| `linux-aarch64-appimage` | The Linux AppImage, for arm64 machines |
 
 `update.begin`:
 
