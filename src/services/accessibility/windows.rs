@@ -10,7 +10,9 @@
 use super::tree::{Bounds, Next, Node, Tree, Unread, Window};
 use crate::protocol::ElementState;
 use std::{
+    collections::HashMap,
     path::Path,
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -132,9 +134,28 @@ const OPERABLE: [&str; 15] = [
     "TreeItem",
 ];
 
-/// Switches off the applications that the reads switched on. The reads do
-/// not switch on applications yet.
-pub fn switch_off_all() {}
+/// The class of the windows of Chromium and Electron applications. Windows
+/// has no call that switches their page tree off again: the application
+/// decides when to drop it. With the tree on, Edge took 5.59 s of CPU time
+/// in a quiet minute, against 5.23 s with the tree off.
+const CHROMIUM_CLASS: &str = "Chrome_WidgetWin_";
+/// How long a read waits for the page tree of a Chromium application that
+/// it is the first to ask, at most half of the time that the read has left.
+/// Edge on an N100 had the whole tree 570 ms after the first request.
+const TREE_WAIT: Duration = Duration::from_millis(500);
+/// A Chromium application without a read for this long can have dropped
+/// the tree of its pages, so the next read waits for it again.
+const TREE_IDLE: Duration = Duration::from_secs(60);
+
+/// Whether a read of process `process` at `now` must wait for the tree of
+/// its pages: no read of it in the last `TREE_IDLE`.
+fn needs_tree_wait(process: u32, now: Instant) -> bool {
+    static LAST_READS: Mutex<Option<HashMap<u32, Instant>>> = Mutex::new(None);
+    let mut last_reads = LAST_READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let last_reads = last_reads.get_or_insert_with(HashMap::new);
+    last_reads.retain(|_, read| now.duration_since(*read) < TREE_IDLE);
+    last_reads.insert(process, now).is_none()
+}
 
 /// Reads the windows on screen and the controls of the foreground window.
 pub fn read(tree: &mut Tree) -> Result<(), Unread> {
@@ -197,6 +218,16 @@ fn controls(tree: &mut Tree, window: HWND) -> windows::core::Result<bool> {
     // LibreOffice, whose window classes start with SAL, hangs on a request
     // for all its controls.
     let class = text(|buffer| unsafe { GetClassNameW(window, buffer) });
+    // A Chromium application builds the tree of its pages only after the
+    // first request of a UI Automation client. The read waits for it once,
+    // so that its answer has the page.
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    if class.starts_with(CHROMIUM_CLASS) && needs_tree_wait(process, Instant::now()) {
+        drop(whole_window(&automation, &root, tree));
+        let left = tree.deadline().saturating_duration_since(Instant::now());
+        thread::sleep(TREE_WAIT.min(left / 2));
+    }
     let whole = match class.starts_with("SAL") {
         true => None,
         false => whole_window(&automation, &root, tree),

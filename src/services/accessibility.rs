@@ -58,13 +58,13 @@ pub struct Withdrawals(Arc<Mutex<u32>>);
 
 impl Withdrawals {
     /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
-    /// answer of an earlier read goes out during it or after it. The
-    /// applications that the reads switched on are switched off.
+    /// answer of an earlier read goes out during it or after it. On macOS,
+    /// the applications that the reads switched on are switched off.
     pub fn withdraw(&self, withdraw: impl FnOnce()) {
         let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *count += 1;
         withdraw();
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(target_os = "macos")]
         platform::switch_off_all();
     }
 
