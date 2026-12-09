@@ -132,6 +132,10 @@ const OPERABLE: [&str; 15] = [
     "TreeItem",
 ];
 
+/// Switches off the applications that the reads switched on. The reads do
+/// not switch on applications yet.
+pub fn switch_off_all() {}
+
 /// Reads the windows on screen and the controls of the foreground window.
 pub fn read(tree: &mut Tree) -> Result<(), Unread> {
     // Declared first, so COM ends after every COM object of the read.

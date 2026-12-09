@@ -3,7 +3,10 @@
 //! a program that the user allowed in System Settings > Privacy & Security
 //! > Accessibility. Each control costs one message to its application.
 
-use super::tree::{Bounds, Next, Node, Tree, Unread, Window};
+use super::{
+    switch::{On, Switch},
+    tree::{Bounds, Next, Node, Tree, Unread, Window},
+};
 use crate::protocol::ElementState;
 use core_foundation::{
     array::{CFArray, CFArrayRef},
@@ -22,10 +25,10 @@ use core_graphics::{
     },
 };
 use std::{
-    collections::HashSet,
     ffi::c_void,
-    sync::{Mutex, Once},
-    time::Duration,
+    sync::Once,
+    thread,
+    time::{Duration, Instant},
 };
 
 type AXError = i32;
@@ -153,7 +156,7 @@ pub fn read(tree: &mut Tree) -> Result<(), Unread> {
     unsafe { AXUIElementSetMessagingTimeout(system.as_CFTypeRef(), ANSWER_TIMEOUT) };
     let attributes = CFArray::from_CFTypes(&ATTRIBUTES.map(CFString::from_static_string));
     let windows = windows_on_screen();
-    let focus = focused_window(&system, &windows, &attributes);
+    let focus = focused_window(&system, &windows, &attributes, tree.deadline());
     let focused_index = match &focus {
         Ok(Some(focus)) => focus.position_in(&windows),
         _ => None,
@@ -235,6 +238,7 @@ fn focused_window(
     system: &CFType,
     windows: &[Listed],
     attributes: &CFArray<CFString>,
+    deadline: Instant,
 ) -> Result<Option<Focus>, AXError> {
     let front = || owned(unsafe { AXUIElementCreateApplication(windows.first()?.pid) });
     let Some(application) = attribute(system, "AXFocusedApplication")
@@ -254,12 +258,16 @@ fn focused_window(
         window => window,
     };
     let window = match window {
-        Ok(window) => Reading::read(&window, attributes)?,
+        Ok(window) => window,
         Err(AX_CANNOT_COMPLETE) => return Err(AX_CANNOT_COMPLETE),
         Err(_) => return Ok(None),
     };
     // After the application answered, so one that hangs is not asked.
-    show_web_content(&application, pid);
+    if SWITCH.read(pid, || switch_on(pid)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(TREE_WAIT.min(left / 2));
+    }
+    let window = Reading::read(&window, attributes)?;
     Ok(Some(Focus {
         application,
         window,
@@ -470,29 +478,69 @@ fn role_name(role: &str) -> String {
     role.strip_prefix("AX").unwrap_or(role).to_owned()
 }
 
+/// The applications that a read switched on, by process ID.
+static SWITCH: Switch<i32> = Switch::new();
+
+/// Switches off the applications that the reads switched on.
+pub fn switch_off_all() {
+    SWITCH.release_all();
+}
+/// How long the first read of an application that it switched on waits for
+/// the tree of its pages, at most half of the time that the read has left.
+const TREE_WAIT: Duration = Duration::from_millis(300);
+
 /// Chromium and Electron build the tree of their pages only for a client
 /// that asks. `AXManualAccessibility` asks for the tree alone. A Chromium
 /// browser that does not know it takes `AXEnhancedUserInterface`, which
 /// other applications must not get: it also changes how they place their
-/// windows. The pages appear some time after the request, so the first
-/// read of such an application can lack them. One request per process.
-fn show_web_content(application: &CFType, pid: i32) {
-    static ASKED: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
-    let mut asked = ASKED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !asked.get_or_insert_with(HashSet::new).insert(pid) {
-        return;
-    }
-    let set = |name: &'static str| unsafe {
-        AXUIElementSetAttributeValue(
-            application.as_CFTypeRef(),
-            CFString::from_static_string(name).as_concrete_TypeRef(),
-            CFBoolean::true_value().as_CFTypeRef(),
-        )
+/// windows. A screen reader such as VoiceOver sets
+/// `AXEnhancedUserInterface` on each application; such an application
+/// stays as it is, so that the switch off does not take the tree from the
+/// screen reader.
+fn switch_on(pid: i32) -> On {
+    let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+        return On::Untouched;
     };
-    if set("AXManualAccessibility") == AX_ATTRIBUTE_UNSUPPORTED && is_chromium(pid) {
-        set("AXEnhancedUserInterface");
+    let on = attribute(&application, "AXEnhancedUserInterface")
+        .ok()
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .is_some_and(bool::from);
+    if on {
+        return On::Untouched;
+    }
+    let name = match set(&application, "AXManualAccessibility", true) {
+        0 => "AXManualAccessibility",
+        AX_ATTRIBUTE_UNSUPPORTED
+            if is_chromium(pid) && set(&application, "AXEnhancedUserInterface", true) == 0 =>
+        {
+            "AXEnhancedUserInterface"
+        }
+        _ => return On::Untouched,
+    };
+    eprintln!("ipkvm-os-services: accessibility: switched on {name} of process {pid}");
+    On::Switched(Box::new(move || {
+        if let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) {
+            let error = set(&application, name, false);
+            eprintln!(
+                "ipkvm-os-services: accessibility: switched off {name} of process {pid} \
+                 (error {error})"
+            );
+        }
+    }))
+}
+
+/// Sets a true or false attribute of `element`.
+fn set(element: &CFType, name: &'static str, value: bool) -> AXError {
+    let value = match value {
+        true => CFBoolean::true_value(),
+        false => CFBoolean::false_value(),
+    };
+    unsafe {
+        AXUIElementSetAttributeValue(
+            element.as_CFTypeRef(),
+            CFString::from_static_string(name).as_concrete_TypeRef(),
+            value.as_CFTypeRef(),
+        )
     }
 }
 

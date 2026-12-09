@@ -13,6 +13,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod switch;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod tree;
 #[cfg(windows)]
@@ -56,11 +58,14 @@ pub struct Withdrawals(Arc<Mutex<u32>>);
 
 impl Withdrawals {
     /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
-    /// answer of an earlier read goes out during it or after it.
+    /// answer of an earlier read goes out during it or after it. The
+    /// applications that the reads switched on are switched off.
     pub fn withdraw(&self, withdraw: impl FnOnce()) {
         let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *count += 1;
         withdraw();
+        #[cfg(any(target_os = "macos", windows))]
+        platform::switch_off_all();
     }
 
     /// `reply` for a request that arrives now: it sends nothing after a
