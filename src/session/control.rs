@@ -5,7 +5,7 @@
 use super::{worker::Worker, CONTROL_POLL};
 use crate::approval::Approval;
 use crate::protocol::{ControlRecord, NotApproved, ServiceReply, SessionSettings, UsbRx};
-use crate::services::{clipboard, file_transfer, terminal, update};
+use crate::services::{accessibility, clipboard, file_transfer, terminal, update};
 use crate::supervisor::update::Staged;
 use crate::video::display;
 use std::{
@@ -164,6 +164,9 @@ pub struct ControlLink<'a> {
     capture_display: Option<String>,
     /// The sender sets the mode of the KVM display and tells this KVM so.
     sets_display_mode: bool,
+    /// The KVM said at the session's start that it takes the snapshot flag
+    /// in video.capabilities.
+    video_snapshot: bool,
     deferred: VecDeque<ControlRecord>,
     /// The KVM answers the clipboard registration with its setting.
     clipboard_enabled: bool,
@@ -178,6 +181,9 @@ pub struct ControlLink<'a> {
     approval: Approval,
     /// A clipboard that did not open at the session's start is probed again.
     clipboard_retry: clipboard::Retry,
+    /// The KVM allows the accessibility service.
+    accessibility_enabled: bool,
+    accessibility_withdrawals: accessibility::Withdrawals,
 }
 
 impl<'a> ControlLink<'a> {
@@ -195,6 +201,7 @@ impl<'a> ControlLink<'a> {
             files_allowed: settings.files_enabled,
             capture_display: capture_display(settings),
             sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
+            video_snapshot: settings.video_snapshot,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
             clipboard_primary: settings.clipboard_primary,
@@ -203,6 +210,8 @@ impl<'a> ControlLink<'a> {
             staged,
             approval,
             clipboard_retry: clipboard::Retry::default(),
+            accessibility_enabled: settings.accessibility_enabled,
+            accessibility_withdrawals: accessibility::Withdrawals::default(),
         }
     }
 
@@ -253,6 +262,12 @@ impl<'a> ControlLink<'a> {
     /// this build does, and the KVM's first session.config asked for it.
     pub fn sets_display_mode(&self) -> bool {
         self.sets_display_mode
+    }
+
+    /// Whether the sender offers this KVM video.snapshot: the KVM's first
+    /// session.config said that it knows the flag.
+    pub fn offers_snapshot(&self) -> bool {
+        self.video_snapshot
     }
 
     /// The display the user picked in the KVM's web UI, if any.
@@ -333,6 +348,16 @@ impl<'a> ControlLink<'a> {
         }
     }
 
+    /// Registers the accessibility service for a KVM that allows it. Another KVM gets
+    /// no message: a KVM that does not know the service does not name it in
+    /// session.config.
+    pub fn register_accessibility(&self, worker: &Worker) {
+        if accessibility::supported() && self.accessibility_enabled {
+            accessibility::allowed_by_kvm();
+            worker.register(crate::protocol::Registration::Accessibility { tree: true });
+        }
+    }
+
     /// Serves one record, or keeps it for the streaming loop.
     fn handle(
         &mut self,
@@ -346,6 +371,17 @@ impl<'a> ControlLink<'a> {
             }
             ControlRecord::ClipboardConfig { enabled } => self.clipboard_enabled = enabled,
             record if record.is_terminal() => self.terminals.handle(record, replies),
+            // A KVM that did not ask for snapshots does not know the answer.
+            ControlRecord::VideoSnapshot(_) if !self.video_snapshot => {}
+            ControlRecord::VideoSnapshot(request) => worker.snapshot(request),
+            ControlRecord::AccessibilityGet(request) => {
+                let replier = worker.replier();
+                let reply = self
+                    .accessibility_withdrawals
+                    .until_withdrawn(move |tree| replier.reply(ServiceReply::Accessibility(tree)));
+                let picked = self.capture_display.clone();
+                accessibility::get(request, picked, self.accessibility_enabled, reply);
+            }
             record => match clipboard::answer(&record, self.clipboard_enabled) {
                 Some(reply) => worker.reply(ServiceReply::Clipboard(reply)),
                 None => self.deferred.push_back(record),
@@ -367,6 +403,17 @@ impl<'a> ControlLink<'a> {
             self.files_allowed = settings.files_enabled;
             let capabilities = file_transfer::capabilities(settings.files_enabled);
             worker.register(crate::protocol::Registration::File(capabilities));
+        }
+        if self.accessibility_enabled != settings.accessibility_enabled {
+            self.accessibility_enabled = settings.accessibility_enabled;
+            // The service is withdrawn from a KVM that allowed it before. A
+            // read that is not done sends no answer after that.
+            if accessibility::supported() && !self.accessibility_enabled {
+                self.accessibility_withdrawals.withdraw(|| {
+                    worker.register(crate::protocol::Registration::Accessibility { tree: false });
+                });
+            }
+            self.register_accessibility(worker);
         }
         self.capture_display = capture_display(&settings);
     }

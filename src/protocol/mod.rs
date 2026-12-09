@@ -32,6 +32,7 @@ const CLIPBOARD_SERVICE: u16 = 2;
 const TERMINAL_SERVICE: u16 = 3;
 const FILE_SERVICE: u16 = 4;
 const UPDATE_SERVICE: u16 = 5;
+const ACCESSIBILITY_SERVICE: u16 = 6;
 
 const SESSION_HELLO: u16 = 1;
 const SESSION_READY: u16 = 2;
@@ -45,6 +46,8 @@ const VIDEO_CONFIG: u16 = 3;
 pub(crate) const VIDEO_STATUS: u16 = 4;
 const VIDEO_FRAME: u16 = 5;
 const VIDEO_REQUEST_KEYFRAME: u16 = 6;
+const VIDEO_SNAPSHOT: u16 = 7;
+const VIDEO_IMAGE: u16 = 8;
 
 const CLIPBOARD_CAPABILITIES: u16 = 1;
 const CLIPBOARD_GET: u16 = 2;
@@ -79,6 +82,10 @@ const UPDATE_CREDIT: u16 = 5;
 const UPDATE_STATUS: u16 = 6;
 const UPDATE_CANCEL: u16 = 7;
 
+const ACCESSIBILITY_CAPABILITIES: u16 = 1;
+const ACCESSIBILITY_GET: u16 = 2;
+const ACCESSIBILITY_TREE: u16 = 3;
+
 /// Every message starts with service, kind and payload length.
 const ENVELOPE_LEN: usize = 8;
 const MAX_CONTROL_PAYLOAD: usize = 64 << 10;
@@ -103,6 +110,18 @@ pub const FILE_MAX_CHUNK: usize = MAX_CONTROL_PAYLOAD - 12;
 const UPDATE_MAX_CHUNK: usize = FILE_MAX_CHUNK;
 /// The longest release version update.begin carries.
 const UPDATE_MAX_VERSION: usize = 64;
+/// accessibility.tree carries eight fixed bytes before the records.
+pub const ACCESSIBILITY_MAX_RECORD_BYTES: usize = MAX_CONTROL_PAYLOAD - 8;
+/// The most element records the KVM can ask for in one accessibility.get.
+pub const ACCESSIBILITY_MAX_ELEMENTS: u16 = 4096;
+/// The longest role of an element and application name of a window.
+pub const ACCESSIBILITY_MAX_ROLE: usize = 64;
+/// video.image carries 24 fixed bytes before the data.
+pub const VIDEO_IMAGE_MAX_DATA: usize = MAX_CONTROL_PAYLOAD - 24;
+/// The largest image that answers a video.snapshot.
+pub const VIDEO_IMAGE_MAX_BYTES: usize = 4 << 20;
+/// The longest name and value of an element and title of a window.
+pub const ACCESSIBILITY_MAX_TEXT: usize = 256;
 
 const MAX_DIMENSION: u32 = 16384;
 const MAX_FPS: u32 = 240;
@@ -182,6 +201,9 @@ pub struct VideoCapabilities {
     /// session.config has `display_mode_by_sender`: another KVM takes the
     /// flag for an error.
     pub sets_display_mode: bool,
+    /// The sender answers video.snapshot. Only for a KVM whose
+    /// session.config has `video_snapshot`.
+    pub snapshot: bool,
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
@@ -192,6 +214,7 @@ impl VideoCapabilities {
         Self {
             h265,
             sets_display_mode: false,
+            snapshot: false,
             max_width: CAPTURE_MAX_WIDTH,
             max_height: CAPTURE_MAX_HEIGHT,
             max_fps: CAPTURE_MAX_FPS,
@@ -423,6 +446,143 @@ pub enum UpdateReply {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessibilityStatus {
+    Ok = 0,
+    Unsupported = 1,
+    Busy = 2,
+    Denied = 3,
+    Failed = 4,
+}
+
+/// A rectangle in a picture, in its pixels, from its top left corner.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScreenRect {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// What a control is in, as the flags of its record.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ElementState {
+    pub focused: bool,
+    pub disabled: bool,
+    pub selected: bool,
+    pub checked: bool,
+    /// The control holds a secret; its value stays on the target.
+    pub password: bool,
+}
+
+/// One record of a accessibility.tree: a window on the captured display, or a control
+/// of the focused window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AccessibilityRecord {
+    Window {
+        focused: bool,
+        rect: ScreenRect,
+        application: String,
+        title: String,
+    },
+    Element {
+        /// One for a control directly in the window, one more per level.
+        depth: u8,
+        state: ElementState,
+        rect: ScreenRect,
+        role: String,
+        name: String,
+        value: String,
+    },
+}
+
+impl AccessibilityRecord {
+    /// The bytes the record takes in a accessibility.tree.
+    pub fn encoded_len(&self) -> usize {
+        const FIXED: usize = 12;
+        match self {
+            Self::Window {
+                application, title, ..
+            } => FIXED + 1 + application.len() + 2 + title.len(),
+            Self::Element {
+                role, name, value, ..
+            } => FIXED + 1 + role.len() + 2 + name.len() + 2 + value.len(),
+        }
+    }
+}
+
+/// One accessibility.tree message. An answer that does not fit one message continues
+/// in the next, and all but the last have `more`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccessibilityTree {
+    pub request_id: u32,
+    pub status: AccessibilityStatus,
+    pub more: bool,
+    /// The sender left elements out: the limit of the request or its own
+    /// time limit ended the read.
+    pub truncated: bool,
+    pub records: Vec<AccessibilityRecord>,
+}
+
+/// accessibility.get: what the KVM wants to know about the display.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AccessibilityRequest {
+    pub request_id: u32,
+    /// The KVM shows its own capture of the KVM display. Without this, it
+    /// shows the display that the sender captures.
+    pub kvm_display: bool,
+    /// The size of the picture of the display that the KVM works with. The
+    /// rectangles of the request and of the answer are in its pixels.
+    pub picture: (u16, u16),
+    /// The part of the picture to describe. None for all of it.
+    pub area: Option<ScreenRect>,
+    pub max_elements: u16,
+    /// How long the read can take, in milliseconds. Zero is the sender's
+    /// own limit.
+    pub time_limit_ms: u16,
+}
+
+/// video.snapshot: the KVM asks for a still image of the stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotRequest {
+    pub request_id: u32,
+    /// The part of the video frame to show, in its pixels. None for all.
+    pub area: Option<ScreenRect>,
+    /// The largest image the KVM takes. Zero is no limit.
+    pub max_size: (u16, u16),
+    /// How long the sender waits for a picture that stopped changing.
+    pub settle_ms: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotStatus {
+    Ok = 0,
+    /// The sender sends no video now, so it has no frame.
+    Unavailable = 1,
+    Busy = 2,
+    Failed = 3,
+}
+
+/// One video.image message. An image that does not fit one message
+/// continues in the next, and all but the last have `more`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideoImage {
+    pub request_id: u32,
+    pub status: SnapshotStatus,
+    pub more: bool,
+    /// The picture did not change while the sender waited for it to
+    /// settle.
+    pub still: bool,
+    /// The size of the video frame that the image is a part of.
+    pub frame: (u16, u16),
+    /// The part of the frame that the image shows.
+    pub area: ScreenRect,
+    /// The size of the JPEG.
+    pub size: (u16, u16),
+    /// The next bytes of the JPEG.
+    pub data: Vec<u8>,
+}
+
 /// One answer from the sender's services.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServiceReply {
@@ -431,6 +591,8 @@ pub enum ServiceReply {
     Terminal(TerminalReply),
     File(FileReply),
     Update(UpdateReply),
+    Accessibility(AccessibilityTree),
+    VideoImage(VideoImage),
 }
 
 /// A service registering itself with the KVM, or withdrawing. A service
@@ -444,6 +606,7 @@ pub enum Registration {
     Terminal { shell: bool },
     File(FileCapabilities),
     Update(UpdatePackage),
+    Accessibility { tree: bool },
 }
 
 /// The session policy from session.config.
@@ -462,6 +625,12 @@ pub struct SessionSettings {
     /// and then pastes with Shift+Insert on Linux.
     #[serde(default)]
     pub clipboard_primary: bool,
+    /// The KVM takes the accessibility service and allows it.
+    #[serde(default)]
+    pub accessibility_enabled: bool,
+    /// The KVM accepts the snapshot flag in video.capabilities.
+    #[serde(default)]
+    pub video_snapshot: bool,
 }
 
 /// A record the KVM sends to the sender.
@@ -504,6 +673,8 @@ pub enum ControlRecord {
     },
     File(FileRecord),
     Update(UpdateRecord),
+    AccessibilityGet(AccessibilityRequest),
+    VideoSnapshot(SnapshotRequest),
 }
 
 impl ControlRecord {

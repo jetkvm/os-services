@@ -102,6 +102,11 @@ pub fn registration(registration: &Registration) -> io::Result<Message> {
             payload.extend_from_slice(package.name().as_bytes());
             Message::new(UPDATE_SERVICE, UPDATE_CAPABILITIES, payload)
         }
+        Registration::Accessibility { tree } => Message::new(
+            ACCESSIBILITY_SERVICE,
+            ACCESSIBILITY_CAPABILITIES,
+            u32::from(*tree).to_le_bytes().to_vec(),
+        ),
     })
 }
 
@@ -109,8 +114,10 @@ fn video_capabilities(capabilities: &VideoCapabilities) -> io::Result<Message> {
     validate_dimensions(capabilities.max_width, capabilities.max_height)?;
     validate_fps(capabilities.max_fps)?;
     // Bit 0 is H.264, which every sender supports; bit 1 is H.265.
-    let codec_flags =
-        1 | u32::from(capabilities.h265) << 1 | u32::from(capabilities.sets_display_mode) << 2;
+    let codec_flags = 1
+        | u32::from(capabilities.h265) << 1
+        | u32::from(capabilities.sets_display_mode) << 2
+        | u32::from(capabilities.snapshot) << 3;
     let mut payload = Vec::with_capacity(16);
     for value in [
         codec_flags,
@@ -192,7 +199,91 @@ pub fn service_reply(reply: &ServiceReply) -> io::Result<Message> {
         ServiceReply::Terminal(reply) => terminal_reply(reply),
         ServiceReply::File(reply) => Ok(file_reply(reply)),
         ServiceReply::Update(reply) => Ok(update_reply(reply)),
+        ServiceReply::Accessibility(tree) => accessibility_tree(tree),
+        ServiceReply::VideoImage(image) => video_image(image),
     }
+}
+
+fn video_image(image: &VideoImage) -> io::Result<Message> {
+    if image.data.len() > VIDEO_IMAGE_MAX_DATA {
+        return Err(invalid("a video.image piece is too large"));
+    }
+    let mut payload = image.request_id.to_le_bytes().to_vec();
+    let flags = u8::from(image.more) | u8::from(image.still) << 1;
+    payload.extend_from_slice(&[image.status as u8, flags, 0, 0]);
+    let area = image.area;
+    for field in [
+        image.frame.0,
+        image.frame.1,
+        area.x,
+        area.y,
+        area.width,
+        area.height,
+        image.size.0,
+        image.size.1,
+    ] {
+        payload.extend_from_slice(&field.to_le_bytes());
+    }
+    payload.extend_from_slice(&image.data);
+    Ok(Message::new(VIDEO_SERVICE, VIDEO_IMAGE, payload))
+}
+
+fn accessibility_tree(tree: &AccessibilityTree) -> io::Result<Message> {
+    let mut payload = tree.request_id.to_le_bytes().to_vec();
+    let flags = u8::from(tree.more) | u8::from(tree.truncated) << 1;
+    payload.extend_from_slice(&[tree.status as u8, flags, 0, 0]);
+    for record in &tree.records {
+        accessibility_record(record, &mut payload)?;
+    }
+    Ok(Message::new(
+        ACCESSIBILITY_SERVICE,
+        ACCESSIBILITY_TREE,
+        payload,
+    ))
+}
+
+/// Appends one record: twelve fixed bytes, then its texts, each after its
+/// length. The length of a role or an application name is one byte.
+fn accessibility_record(record: &AccessibilityRecord, payload: &mut Vec<u8>) -> io::Result<()> {
+    let (kind, depth, flags, rect, short, texts) = match record {
+        AccessibilityRecord::Window {
+            focused,
+            rect,
+            application,
+            title,
+        } => (1, 0, u16::from(*focused), rect, application, vec![title]),
+        AccessibilityRecord::Element {
+            depth,
+            state,
+            rect,
+            role,
+            name,
+            value,
+        } => {
+            let flags = u16::from(state.focused)
+                | u16::from(state.disabled) << 1
+                | u16::from(state.selected) << 2
+                | u16::from(state.checked) << 3
+                | u16::from(state.password) << 4;
+            (2, *depth, flags, rect, role, vec![name, value])
+        }
+    };
+    if short.len() > ACCESSIBILITY_MAX_ROLE
+        || texts.iter().any(|text| text.len() > ACCESSIBILITY_MAX_TEXT)
+    {
+        return Err(invalid("a accessibility.tree text is too long"));
+    }
+    payload.extend_from_slice(&[kind, depth]);
+    for field in [flags, rect.x, rect.y, rect.width, rect.height] {
+        payload.extend_from_slice(&field.to_le_bytes());
+    }
+    payload.push(short.len() as u8);
+    payload.extend_from_slice(short.as_bytes());
+    for text in texts {
+        payload.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        payload.extend_from_slice(text.as_bytes());
+    }
+    Ok(())
 }
 
 fn clipboard_reply(reply: &ClipboardReply) -> io::Result<Message> {
@@ -330,6 +421,7 @@ pub fn decode(message: &Message) -> io::Result<Option<ControlRecord>> {
             ControlRecord::KeyframeRequest
         }
         (VIDEO_SERVICE, VIDEO_CONFIG) => ControlRecord::Config(video_config(payload)?),
+        (VIDEO_SERVICE, VIDEO_SNAPSHOT) => ControlRecord::VideoSnapshot(video_snapshot(payload)?),
         (SESSION_SERVICE, SESSION_CONFIG) => ControlRecord::SessionConfig(
             serde_json::from_slice(payload).map_err(|err| invalid(err.to_string()))?,
         ),
@@ -338,6 +430,9 @@ pub fn decode(message: &Message) -> io::Result<Option<ControlRecord>> {
         (FILE_SERVICE, kind) => return Ok(file_record(kind, payload)?.map(ControlRecord::File)),
         (UPDATE_SERVICE, kind) => {
             return Ok(update_record(kind, payload)?.map(ControlRecord::Update))
+        }
+        (ACCESSIBILITY_SERVICE, ACCESSIBILITY_GET) => {
+            ControlRecord::AccessibilityGet(accessibility_get(payload)?)
         }
         _ => return Ok(None),
     };
@@ -383,6 +478,81 @@ fn video_config(payload: &[u8]) -> io::Result<VideoConfig> {
         height,
         target_kbps,
         maximum_fps,
+    })
+}
+
+/// An area of a picture. Four zeros are no area: the request is for the
+/// whole picture. `picture` is the size of the picture when the request
+/// states it; the area must then be inside. Without it, the service that
+/// knows the picture checks the area and answers.
+fn area(fields: &mut Fields, picture: Option<(u16, u16)>) -> io::Result<Option<ScreenRect>> {
+    let rect = ScreenRect {
+        x: fields.u16()?,
+        y: fields.u16()?,
+        width: fields.u16()?,
+        height: fields.u16()?,
+    };
+    if rect == ScreenRect::default() {
+        return Ok(None);
+    }
+    let (width, height) = picture.map_or((u32::MAX, u32::MAX), |(width, height)| {
+        (width.into(), height.into())
+    });
+    let inside = |start: u16, length: u16, size: u32| {
+        length != 0 && u32::from(start) + u32::from(length) <= size
+    };
+    if !inside(rect.x, rect.width, width) || !inside(rect.y, rect.height, height) {
+        return Err(invalid("an area is empty or outside its picture"));
+    }
+    Ok(Some(rect))
+}
+
+/// accessibility.get: the request id, the flags, a reserved byte, the most
+/// elements the KVM takes, the time limit, the size of the picture, and the
+/// area.
+fn accessibility_get(payload: &[u8]) -> io::Result<AccessibilityRequest> {
+    if payload.len() != 22 {
+        return Err(invalid("invalid accessibility.get payload length"));
+    }
+    let mut fields = Fields::new(payload);
+    let (request_id, flags, _reserved) = (fields.u32()?, fields.u8()?, fields.u8()?);
+    let (max_elements, time_limit_ms) = (fields.u16()?, fields.u16()?);
+    let picture = (fields.u16()?, fields.u16()?);
+    if flags > 1 || picture.0 == 0 || picture.1 == 0 {
+        return Err(invalid("invalid accessibility.get flags or picture"));
+    }
+    if !(1..=ACCESSIBILITY_MAX_ELEMENTS).contains(&max_elements) {
+        return Err(invalid(format!(
+            "invalid accessibility.get limit: {max_elements}"
+        )));
+    }
+    Ok(AccessibilityRequest {
+        request_id,
+        kvm_display: flags == 1,
+        picture,
+        area: area(&mut fields, Some(picture))?,
+        max_elements,
+        time_limit_ms,
+    })
+}
+
+/// video.snapshot: the request id, the area of the video frame, the largest
+/// image, the settle time, and two reserved bytes. The sender checks the
+/// area against the frame it has when it serves the request.
+fn video_snapshot(payload: &[u8]) -> io::Result<SnapshotRequest> {
+    if payload.len() != 20 {
+        return Err(invalid("invalid video.snapshot payload length"));
+    }
+    let mut fields = Fields::new(payload);
+    let request_id = fields.u32()?;
+    // The frame has its size at the pipeline, which answers Failed for an
+    // area outside it.
+    let area = area(&mut fields, None)?;
+    Ok(SnapshotRequest {
+        request_id,
+        area,
+        max_size: (fields.u16()?, fields.u16()?),
+        settle_ms: fields.u16()?,
     })
 }
 
@@ -738,6 +908,15 @@ impl<'a> Fields<'a> {
 mod tests {
     use super::*;
 
+    fn rect(x: u16, y: u16, width: u16, height: u16) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     fn message(service: u16, kind: u16, payload: &[u8]) -> Message {
         Message::new(service, kind, payload.to_vec())
     }
@@ -855,6 +1034,34 @@ mod tests {
         assert!(config(&format!(r#"{{{policy},"clipboard_primary":true}}"#)).clipboard_primary);
     }
 
+    /// A KVM from before snapshots and screen elements sends neither
+    /// member. It refuses bit 3 of the codec flags, and does not know the
+    /// accessibility service, so the sender must offer neither to it.
+    #[test]
+    fn only_a_kvm_that_says_so_gets_snapshots_and_screen_elements() {
+        let config = |json: &str| match record(SESSION_SERVICE, SESSION_CONFIG, json.as_bytes()) {
+            Ok(Some(ControlRecord::SessionConfig(settings))) => settings,
+            other => panic!("not a session.config: {other:?}"),
+        };
+        let policy = r#""terminal_enabled":true,"files_enabled":false,"capture_display":"""#;
+        let old = config(&format!("{{{policy}}}"));
+        assert!(!old.video_snapshot && !old.accessibility_enabled);
+        let new = config(&format!(
+            r#"{{{policy},"video_snapshot":true,"accessibility_enabled":true}}"#
+        ));
+        assert!(new.video_snapshot && new.accessibility_enabled);
+
+        let flags = |snapshot| {
+            let capabilities = VideoCapabilities {
+                snapshot,
+                ..VideoCapabilities::new(false)
+            };
+            let video = registration(&Registration::Video(capabilities)).unwrap();
+            u32::from_le_bytes(video.payload[..4].try_into().unwrap())
+        };
+        assert_eq!((flags(false), flags(true)), (1, 9));
+    }
+
     #[test]
     fn writes_registrations() {
         let video = registration(&Registration::Video(VideoCapabilities::new(true))).unwrap();
@@ -896,6 +1103,14 @@ mod tests {
         );
         assert_eq!(&update.payload[..4], [1, 0, 0, 0]);
         assert_eq!(&update.payload[4..], b"macos-aarch64");
+        let tree = registration(&Registration::Accessibility { tree: true }).unwrap();
+        assert_eq!(
+            (tree.service, tree.kind),
+            (ACCESSIBILITY_SERVICE, ACCESSIBILITY_CAPABILITIES)
+        );
+        assert_eq!(tree.payload, [1, 0, 0, 0]);
+        let withdrawn = registration(&Registration::Accessibility { tree: false }).unwrap();
+        assert_eq!(withdrawn.payload, [0; 4]);
     }
 
     #[test]
@@ -951,6 +1166,244 @@ mod tests {
             (UPDATE_SERVICE, UPDATE_STATUS)
         );
         assert_eq!(failed.payload, [3, 0, 0, 0, 1, 0, 0, 0, b'n', b'o']);
+    }
+
+    #[test]
+    fn writes_an_accessibility_tree_in_the_specified_layout() {
+        let tree = AccessibilityTree {
+            request_id: 7,
+            status: AccessibilityStatus::Ok,
+            more: false,
+            truncated: true,
+            records: vec![
+                AccessibilityRecord::Window {
+                    focused: true,
+                    rect: rect(10, 20, 300, 200),
+                    application: "Ed".into(),
+                    title: "a".into(),
+                },
+                AccessibilityRecord::Element {
+                    depth: 2,
+                    state: ElementState {
+                        disabled: true,
+                        password: true,
+                        ..ElementState::default()
+                    },
+                    rect: rect(1, 2, 3, 4),
+                    role: "b".into(),
+                    name: "é".into(),
+                    value: String::new(),
+                },
+            ],
+        };
+        let message = service_reply(&ServiceReply::Accessibility(tree.clone())).unwrap();
+        assert_eq!(
+            (message.service, message.kind),
+            (ACCESSIBILITY_SERVICE, ACCESSIBILITY_TREE)
+        );
+        let expected: &[&[u8]] = &[
+            // Request 7, OK, truncated.
+            &[7, 0, 0, 0, 0, 2, 0, 0],
+            // The focused window at 10,20, 300x200.
+            &[1, 0, 1, 0, 10, 0, 20, 0, 0x2c, 0x01, 200, 0],
+            &[2, b'E', b'd', 1, 0, b'a'],
+            // A disabled password field two levels down at 1,2, 3x4.
+            &[2, 2, 0x12, 0, 1, 0, 2, 0, 3, 0, 4, 0],
+            &[1, b'b', 2, 0, 0xc3, 0xa9, 0, 0],
+        ];
+        assert_eq!(message.payload, expected.concat());
+        let lengths: usize = tree
+            .records
+            .iter()
+            .map(AccessibilityRecord::encoded_len)
+            .sum();
+        assert_eq!(message.payload.len(), 8 + lengths);
+
+        let more = AccessibilityTree {
+            more: true,
+            truncated: false,
+            status: AccessibilityStatus::Denied,
+            records: Vec::new(),
+            ..tree
+        };
+        let message = service_reply(&ServiceReply::Accessibility(more)).unwrap();
+        assert_eq!(message.payload[4..6], [3, 1]);
+    }
+
+    #[test]
+    fn refuses_an_accessibility_text_that_is_too_long() {
+        let record = |role: usize, name: usize| AccessibilityTree {
+            request_id: 1,
+            status: AccessibilityStatus::Ok,
+            more: false,
+            truncated: false,
+            records: vec![AccessibilityRecord::Element {
+                depth: 1,
+                state: ElementState::default(),
+                rect: ScreenRect::default(),
+                role: "r".repeat(role),
+                name: "n".repeat(name),
+                value: String::new(),
+            }],
+        };
+        assert!(service_reply(&ServiceReply::Accessibility(record(
+            ACCESSIBILITY_MAX_ROLE,
+            ACCESSIBILITY_MAX_TEXT
+        )))
+        .is_ok());
+        assert!(service_reply(&ServiceReply::Accessibility(record(
+            ACCESSIBILITY_MAX_ROLE + 1,
+            1
+        )))
+        .is_err());
+        assert!(service_reply(&ServiceReply::Accessibility(record(
+            1,
+            ACCESSIBILITY_MAX_TEXT + 1
+        )))
+        .is_err());
+    }
+
+    #[test]
+    fn reads_accessibility_get() {
+        // Request 9 about the KVM display, 500 elements at most in 1.2 s,
+        // in a picture of 1280x720, for the area 16,32 256x128.
+        let get = [
+            9, 0, 0, 0, 1, 0, 0xf4, 0x01, 0xb0, 4, 0, 5, 0xd0, 2, 16, 0, 32, 0, 0, 1, 128, 0,
+        ];
+        let request = AccessibilityRequest {
+            request_id: 9,
+            kvm_display: true,
+            picture: (1280, 720),
+            area: Some(rect(16, 32, 256, 128)),
+            max_elements: 500,
+            time_limit_ms: 1200,
+        };
+        let read = |payload: &[u8]| record(ACCESSIBILITY_SERVICE, ACCESSIBILITY_GET, payload);
+        assert_eq!(
+            read(&get).unwrap(),
+            Some(ControlRecord::AccessibilityGet(request))
+        );
+        let mut whole = get;
+        whole[14..].fill(0);
+        whole[4] = 0;
+        let all = AccessibilityRequest {
+            kvm_display: false,
+            area: None,
+            ..request
+        };
+        assert_eq!(
+            read(&whole).unwrap(),
+            Some(ControlRecord::AccessibilityGet(all))
+        );
+        // An unknown flag, no elements, more than the limit, a picture
+        // without a width, an area without a height, and an area that ends
+        // one pixel past the picture.
+        for (index, value) in [(4, 2), (6, 0), (7, 0x11), (11, 0), (20, 0), (14, 1)] {
+            let mut bad = get;
+            bad[index] = value;
+            if index == 6 {
+                bad[7] = 0;
+            }
+            if index == 14 {
+                bad[15] = 4;
+            }
+            assert!(read(&bad).is_err(), "byte {index}");
+        }
+        assert!(read(&get[..21]).is_err());
+        // The sender writes accessibility.tree and never reads it.
+        assert_eq!(
+            record(ACCESSIBILITY_SERVICE, ACCESSIBILITY_TREE, &[]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn reads_video_snapshot() {
+        // Request 5 for the area 100,50 640x360 of the frame, in an image
+        // of at most 320x180, after the picture is still or 1.2 s passed.
+        let snapshot = [
+            5, 0, 0, 0, 100, 0, 50, 0, 0x80, 2, 0x68, 1, 0x40, 1, 180, 0, 0xb0, 4, 0, 0,
+        ];
+        let request = SnapshotRequest {
+            request_id: 5,
+            area: Some(rect(100, 50, 640, 360)),
+            max_size: (320, 180),
+            settle_ms: 1200,
+        };
+        let read = |payload: &[u8]| record(VIDEO_SERVICE, VIDEO_SNAPSHOT, payload);
+        assert_eq!(
+            read(&snapshot).unwrap(),
+            Some(ControlRecord::VideoSnapshot(request))
+        );
+        let mut whole = [0; 20];
+        whole[0] = 5;
+        let all = SnapshotRequest {
+            area: None,
+            max_size: (0, 0),
+            settle_ms: 0,
+            ..request
+        };
+        assert_eq!(
+            read(&whole).unwrap(),
+            Some(ControlRecord::VideoSnapshot(all))
+        );
+        // An area that ends past the largest frame is read: the answer to
+        // it is Failed, and the session stays.
+        let mut far = snapshot;
+        far[4..6].fill(0xff);
+        let far_request = SnapshotRequest {
+            area: Some(rect(u16::MAX, 50, 640, 360)),
+            ..request
+        };
+        assert_eq!(
+            read(&far).unwrap(),
+            Some(ControlRecord::VideoSnapshot(far_request))
+        );
+        // An area without a width, and a short payload.
+        let mut bad = snapshot;
+        bad[8..10].fill(0);
+        assert!(read(&bad).is_err());
+        assert!(read(&snapshot[..19]).is_err());
+    }
+
+    #[test]
+    fn writes_a_video_image_in_the_specified_layout() {
+        let image = VideoImage {
+            request_id: 5,
+            status: SnapshotStatus::Ok,
+            more: true,
+            still: true,
+            frame: (1920, 1080),
+            area: rect(100, 50, 640, 360),
+            size: (320, 180),
+            data: vec![0xff, 0xd8],
+        };
+        let message = service_reply(&ServiceReply::VideoImage(image.clone())).unwrap();
+        assert_eq!(
+            (message.service, message.kind),
+            (VIDEO_SERVICE, VIDEO_IMAGE)
+        );
+        let expected: &[&[u8]] = &[
+            // Request 5, OK, more and still.
+            &[5, 0, 0, 0, 0, 3, 0, 0],
+            // A frame of 1920x1080, the area 100,50 640x360.
+            &[0x80, 7, 0x38, 4, 100, 0, 50, 0, 0x80, 2, 0x68, 1],
+            // An image of 320x180, and its first bytes.
+            &[0x40, 1, 180, 0, 0xff, 0xd8],
+        ];
+        assert_eq!(message.payload, expected.concat());
+
+        let full = VideoImage {
+            data: vec![0; VIDEO_IMAGE_MAX_DATA],
+            ..image.clone()
+        };
+        let message = service_reply(&ServiceReply::VideoImage(full)).unwrap();
+        assert_eq!(message.payload.len(), MAX_CONTROL_PAYLOAD);
+        let too_large = VideoImage {
+            data: vec![0; VIDEO_IMAGE_MAX_DATA + 1],
+            ..image
+        };
+        assert!(service_reply(&ServiceReply::VideoImage(too_large)).is_err());
     }
 
     #[test]

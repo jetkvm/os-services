@@ -52,9 +52,12 @@ if ! cmp -s "$WORK/src/include/drmtap.h" "$VENDORED"; then
   exit 1
 fi
 
-# libdrmtap's EGL is only for detiling into CPU pixels, which the sender
-# never asks for: it imports the scanout dma-buf itself.
-meson setup "$WORK/build" "$WORK/src" -Degl=disabled --buildtype=release >/dev/null
+# libdrmtap's EGL detiles a scanout into CPU pixels, which a snapshot asks
+# for: without it, a tiled scanout, as on AMD, NVIDIA and newer Intel GPUs,
+# gives no pixels. The library loads EGL at the first such grab, so the
+# stream, which imports the scanout dma-buf itself, does not load it there.
+# The helper does not use EGL.
+meson setup "$WORK/build" "$WORK/src" -Degl=enabled --buildtype=release >/dev/null
 meson compile -C "$WORK/build" >/dev/null
 
 if [ -n "$STAGE" ]; then

@@ -15,6 +15,7 @@ pub mod missing_encoder;
 pub(crate) mod nv12;
 #[cfg(not(target_os = "linux"))]
 pub mod ram;
+pub mod snapshot;
 pub mod stream;
 pub mod telemetry;
 
@@ -24,8 +25,8 @@ pub use kms::{KmsPipeline as PlatformPipeline, Source};
 #[cfg(not(target_os = "linux"))]
 pub use ram::{RamPipeline as PlatformPipeline, Source};
 
-use crate::protocol::VideoConfig;
-use crate::session::worker::{Wire, WorkerFailure};
+use crate::protocol::{SnapshotRequest, VideoConfig};
+use crate::session::worker::{ServiceReplier, Wire, WorkerFailure};
 use std::time::{Duration, Instant};
 
 /// The native capture rate.
@@ -170,6 +171,10 @@ pub trait Pipeline {
     /// Drops the encoder and any capture.
     fn stop(&mut self);
     fn keyframe_request(&mut self);
+    /// Takes a video.snapshot. The pipeline answers through `replier`:
+    /// when the picture is still or the wait of the request is over, or at
+    /// once when it has no stream.
+    fn snapshot(&mut self, request: SnapshotRequest, replier: ServiceReplier);
     /// Encodes and writes what is ready, or pings when nothing is. With
     /// `commands_left` the worker has more commands to serve, so it does not
     /// wait for a frame.

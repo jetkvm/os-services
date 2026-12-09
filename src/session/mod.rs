@@ -160,6 +160,7 @@ fn serve_video(
         worker.attach_codecs(found.codecs);
         worker.register(Registration::Video(protocol::VideoCapabilities {
             sets_display_mode: link.sets_display_mode(),
+            snapshot: link.offers_snapshot(),
             ..found.capabilities
         }));
         let Some(config) = wait_for_video_config(worker, link)? else {
@@ -202,6 +203,7 @@ fn register_services(worker: &Worker, link: &mut ControlLink, installation: Opti
     if let Some(installation) = installation {
         worker.register(Registration::Update(installation.package()));
     }
+    link.register_accessibility(worker);
 }
 
 /// Stops capture and withdraws video after a video failure, keeping the

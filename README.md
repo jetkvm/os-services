@@ -9,6 +9,7 @@ IP-KVM OS Services is a small service for the computer that a KVM is connected t
 - A shared clipboard
 - A terminal
 - File transfer to the computer
+- The windows and the controls on the screen as text, for programs that operate the computer through the KVM
 
 The service and the [IP-KVM OS Services protocol](PROTOCOL.md) are vendor-neutral, so any KVM can implement the protocol.
 
@@ -47,6 +48,7 @@ To remove: **Settings > Apps > IP-KVM OS Services > Uninstall**.
 2. Open **IP-KVM OS Services**.
 3. At **Allow this KVM?**, compare the fingerprints and click **Allow**.
 4. Give the Screen Recording permission. If you miss the request, turn it on in **System Settings > Privacy & Security > Screen & System Audio Recording**.
+5. If the KVM reads the screen elements, give the Accessibility permission in **System Settings > Privacy & Security > Accessibility**.
 
 To remove, run this command, then move the app to the Trash:
 

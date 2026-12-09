@@ -2,7 +2,7 @@
 //! and the pointer drawn into a frame and removed again. Colors convert with
 //! the BT.601 limited-range integer approximation.
 
-use super::Nv12Layout;
+use super::{clamp_byte, yuv_to_bgr, Nv12Layout};
 
 /// A rectangle with even edges, so it covers whole chroma samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,10 +145,6 @@ fn plane_rows(layout: &Nv12Layout, rect: Rect) -> impl Iterator<Item = (usize, u
     luma.chain(chroma)
 }
 
-fn clamp_byte(value: i32) -> u8 {
-    value.clamp(0, 255) as u8
-}
-
 pub fn bgr_to_y(blue: u8, green: u8, red: u8) -> u8 {
     let (blue, green, red) = (i32::from(blue), i32::from(green), i32::from(red));
     clamp_byte(((25 * blue + 129 * green + 66 * red + 128) >> 8) + 16)
@@ -159,15 +155,6 @@ pub fn bgr_to_uv(blue: u8, green: u8, red: u8) -> (u8, u8) {
     let u = clamp_byte(((112 * blue - 74 * green - 38 * red + 128) >> 8) + 128);
     let v = clamp_byte(((-18 * blue - 94 * green + 112 * red + 128) >> 8) + 128);
     (u, v)
-}
-
-pub fn yuv_to_bgr(y: u8, u: u8, v: u8) -> (u8, u8, u8) {
-    let y = (i32::from(y) - 16).max(0);
-    let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
-    let blue = clamp_byte((298 * y + 516 * u + 128) >> 8);
-    let green = clamp_byte((298 * y - 100 * u - 208 * v + 128) >> 8);
-    let red = clamp_byte((298 * y + 409 * v + 128) >> 8);
-    (blue, green, red)
 }
 
 #[cfg(test)]

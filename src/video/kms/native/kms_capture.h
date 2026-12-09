@@ -77,6 +77,7 @@ struct Drmtap {
   int (*displays_changed)(drmtap_ctx *) = nullptr;
   int (*grab_desc)(drmtap_ctx *, drmtap_dmabuf_desc *, drmtap_frame_info *) =
       nullptr;
+  int (*grab_mapped)(drmtap_ctx *, drmtap_frame_info *) = nullptr;
   void (*frame_release)(drmtap_ctx *, drmtap_frame_info *) = nullptr;
   int (*get_cursor)(drmtap_ctx *, drmtap_cursor_info *) = nullptr;
   void (*cursor_release)(drmtap_ctx *, drmtap_cursor_info *) = nullptr;
@@ -151,6 +152,11 @@ struct KmsCapture {
   // a new display configuration and KMS_PULL_GRAB_FAILED for a failed grab.
   int32_t grab(KmsFrame &frame);
   void release(KmsFrame &frame);
+  // Reads the current scanout into `out`, which holds `len` bytes, as
+  // XRGB8888 rows of width * 4 bytes, with `cursor` drawn on top when it is
+  // visible. libdrmtap maps the scanout through its helper, makes a tiled one
+  // linear and a 10-bit one 8-bit. Returns 0, or -1 with the reason logged.
+  int32_t snapshot(uint8_t *out, size_t len, const drmtap_cursor_info &cursor);
   // The last grab carries another modifier than the pipeline was built
   // with.
   bool other_modifier() const { return modifier != opened_modifier; }

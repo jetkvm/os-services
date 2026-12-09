@@ -21,11 +21,12 @@ pub use capture::Source;
 pub use encoder::{probe, EncoderCodecs};
 
 use super::{
+    snapshot::{Picture, Snapshots},
     telemetry::{FrameSample, StageWindow},
     within_idr_holdoff, Configured, EncoderRequest, Pipeline, QualityTarget, FIRST_FRAME_TIMEOUT,
 };
-use crate::protocol::{VideoCodec, VideoConfig};
-use crate::session::worker::{FailureSlot, Wire, WorkerFailure};
+use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig};
+use crate::session::worker::{FailureSlot, ServiceReplier, Wire, WorkerFailure};
 use encoder::VideoEncoder;
 use std::{
     sync::{
@@ -198,6 +199,9 @@ pub struct RamPipeline {
     next_emit: Option<Instant>,
     last_idr: Option<Instant>,
     stages: StageWindow,
+    /// The newest frame of the stream, kept for a snapshot.
+    newest: Option<FrameJob>,
+    snapshots: Snapshots,
 }
 
 impl RamPipeline {
@@ -213,6 +217,8 @@ impl RamPipeline {
             next_emit: None,
             last_idr: None,
             stages: StageWindow::new(),
+            newest: None,
+            snapshots: Snapshots::new(),
         }
     }
 
@@ -297,6 +303,41 @@ impl RamPipeline {
     }
 }
 
+impl RamPipeline {
+    /// Keeps the frame as the newest picture of the stream, in place of
+    /// the one before. A frame with other dimensions predates a
+    /// reconfigure and is not kept.
+    fn keep(&mut self, job: FrameJob) {
+        if job.fresh {
+            self.snapshots.picture_changed();
+        }
+        let replaced = if (job.width, job.height) == self.dims {
+            self.newest.replace(job)
+        } else {
+            Some(job)
+        };
+        if let Some(job) = replaced {
+            self.frames.recycle(job.nv12);
+        }
+    }
+
+    /// Answers the snapshot request whose wait is over, from a copy of the
+    /// newest frame.
+    fn serve_snapshot(&mut self) {
+        let layout = self.encoder.as_ref().map(VideoEncoder::nv12_layout);
+        let newest = self.newest.as_ref();
+        self.snapshots
+            .serve(|| Picture::nv12(newest?.nv12.clone(), layout?));
+    }
+
+    /// Forgets the picture of a stream that ended.
+    fn drop_newest(&mut self) {
+        if let Some(job) = self.newest.take() {
+            self.frames.recycle(job.nv12);
+        }
+    }
+}
+
 impl Pipeline for RamPipeline {
     fn configure(
         &mut self,
@@ -308,6 +349,7 @@ impl Pipeline for RamPipeline {
         };
         self.codec = codecs.resolve(request.config.codec);
         self.dims = (request.width, request.height);
+        self.drop_newest();
         self.quality = QualityTarget::from_config(request.config);
         let encoder = self
             .open_encoder(self.quality)
@@ -365,6 +407,8 @@ impl Pipeline for RamPipeline {
         self.encoder = None;
         self.dims = (0, 0);
         self.next_emit = None;
+        self.drop_newest();
+        self.snapshots.stream_stopped();
     }
 
     fn keyframe_request(&mut self) {
@@ -379,19 +423,29 @@ impl Pipeline for RamPipeline {
         }
     }
 
+    fn snapshot(&mut self, request: SnapshotRequest, replier: ServiceReplier) {
+        let streaming = self.encoder.is_some();
+        self.snapshots.request(request, replier, streaming);
+        // A request that does not wait is answered now.
+        self.serve_snapshot();
+    }
+
     fn step(&mut self, wire: &mut Wire, commands_left: bool) {
         let wait = if commands_left {
             Duration::ZERO
         } else {
-            FRAME_WAIT
+            self.snapshots
+                .due_in()
+                .map_or(FRAME_WAIT, |due| due.min(FRAME_WAIT))
         };
         match self.frames.pop_timeout(wait) {
             None => wire.ping_if_due(),
             Some(job) => {
                 self.encode(&job, wire);
-                self.frames.recycle(job.nv12);
+                self.keep(job);
             }
         }
+        self.serve_snapshot();
         let (idle, late) = self.frames.take_counts();
         self.stages.add_idle(idle);
         self.stages.add_late(late);

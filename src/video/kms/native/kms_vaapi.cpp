@@ -629,6 +629,20 @@ int32_t kms_vaapi_next(void *handle, KmsPacketCallback callback,
   return self->rate_rejected ? KMS_PULL_RATE_REJECTED : -8;
 }
 
+// Reads the current scanout into `out` (KmsCapture::snapshot), with the
+// cursor when `pointer` is not 0. A cursor that cannot be read is left out.
+int32_t kms_vaapi_snapshot(void *handle, uint8_t *out, size_t len,
+                           int32_t pointer) {
+  auto self = static_cast<KmsEncoder *>(handle);
+  const Drmtap *lib = self->capture.lib;
+  drmtap_cursor_info cursor = {};
+  const bool read = pointer && lib->get_cursor(self->capture.ctx, &cursor) >= 0;
+  int32_t result =
+      self->capture.snapshot(out, len, read ? cursor : drmtap_cursor_info{});
+  lib->cursor_release(self->capture.ctx, &cursor);
+  return result;
+}
+
 // The encoder the pipeline opened: the VAAPI encoder it was given, or
 // openh264.
 const char *kms_vaapi_encoder_name(void *handle) {
