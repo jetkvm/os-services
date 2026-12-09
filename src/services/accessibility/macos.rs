@@ -506,14 +506,25 @@ fn switch_on(pid: i32) -> On {
         .and_then(|value| value.downcast::<CFBoolean>())
         .is_some_and(bool::from);
     if on {
+        eprintln!(
+            "ipkvm-os-services: accessibility: process {pid} has AXEnhancedUserInterface on \
+             already; left as it is"
+        );
         return On::Untouched;
     }
     let name = match set(&application, "AXManualAccessibility", true) {
         0 => "AXManualAccessibility",
-        AX_ATTRIBUTE_UNSUPPORTED
-            if is_chromium(pid) && set(&application, "AXEnhancedUserInterface", true) == 0 =>
-        {
-            "AXEnhancedUserInterface"
+        AX_ATTRIBUTE_UNSUPPORTED if is_chromium(pid) => {
+            match set(&application, "AXEnhancedUserInterface", true) {
+                0 => "AXEnhancedUserInterface",
+                error => {
+                    eprintln!(
+                        "ipkvm-os-services: accessibility: process {pid} did not take \
+                         AXEnhancedUserInterface (error {error})"
+                    );
+                    return On::Untouched;
+                }
+            }
         }
         _ => return On::Untouched,
     };
