@@ -13,8 +13,8 @@ use std::{
 };
 
 /// How long an application stays on after its last read. An agent reads
-/// again after each step, and the first read after a switch on must wait
-/// for the tree.
+/// again after each step, and an Electron application needs about 4.5 s to
+/// build the tree again after a switch on.
 pub const IDLE: Duration = Duration::from_secs(60);
 
 /// Switches an application off.
@@ -43,18 +43,16 @@ struct Applications<K> {
 
 impl<K: Eq + Hash> Applications<K> {
     /// Notes a read of `key` at `now`. The first read switches the
-    /// application on with `on`. True when the switch on happened now: the
-    /// tree of the application appears some time later.
-    fn read(&mut self, key: K, now: Instant, on: impl FnOnce() -> On) -> bool {
+    /// application on with `on`.
+    fn read(&mut self, key: K, now: Instant, on: impl FnOnce() -> On) {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_read = now;
-            return false;
+            return;
         }
         let off = match on() {
             On::Switched(off) => Some(off),
             On::Untouched => None,
         };
-        let switched = off.is_some();
         self.entries.insert(
             key,
             Entry {
@@ -62,7 +60,6 @@ impl<K: Eq + Hash> Applications<K> {
                 off,
             },
         );
-        switched
     }
 
     /// Removes the applications that had no read for `IDLE` at `now`, and
@@ -123,10 +120,10 @@ impl<K: Eq + Hash + Send + 'static> Switch<K> {
     }
 
     /// Notes a read of the application `key`, and switches it on with `on`
-    /// at its first read. True when the switch on happened now.
-    pub fn read(&'static self, key: K, on: impl FnOnce() -> On) -> bool {
+    /// at its first read.
+    pub fn read(&'static self, key: K, on: impl FnOnce() -> On) {
         let mut state = self.lock();
-        let switched = state.applications.read(key, Instant::now(), on);
+        state.applications.read(key, Instant::now(), on);
         if !state.watching {
             let spawned = thread::Builder::new()
                 .name("accessibility switch".into())
@@ -136,7 +133,6 @@ impl<K: Eq + Hash + Send + 'static> Switch<K> {
                 Err(error) => eprintln!("ipkvm-os-services: accessibility switch: {error}"),
             }
         }
-        switched
     }
 
     /// Switches off all applications, as when the KVM withdraws the service.
@@ -210,23 +206,22 @@ mod tests {
     #[test]
     fn reads_closer_than_the_idle_time_keep_an_application_on_with_one_switch() {
         let mut applications = applications();
-        let chrome = Counted::default();
+        let code = Counted::default();
         let start = Instant::now();
-        assert!(applications.read(7, start, || chrome.switch()));
-        for step in 1..10 {
+        for step in 0..10 {
             let now = start + IDLE / 2 * step;
-            assert!(!applications.read(7, now, || chrome.switch()));
+            applications.read(7, now, || code.switch());
             assert!(applications.idle(now).is_empty());
         }
-        assert_eq!(chrome.counts(), (1, 0));
+        assert_eq!(code.counts(), (1, 0));
     }
 
     #[test]
     fn an_application_without_reads_is_switched_off_once_after_the_idle_time() {
         let mut applications = applications();
-        let chrome = Counted::default();
+        let code = Counted::default();
         let start = Instant::now();
-        applications.read(7, start, || chrome.switch());
+        applications.read(7, start, || code.switch());
         assert!(applications
             .idle(start + IDLE - Duration::from_millis(1))
             .is_empty());
@@ -235,11 +230,11 @@ mod tests {
             .into_iter()
             .for_each(|off| off());
         assert!(applications.idle(start + IDLE * 3).is_empty());
-        assert_eq!(chrome.counts(), (1, 1));
+        assert_eq!(code.counts(), (1, 1));
         assert_eq!(applications.next_idle(), None);
         // The next read switches it on again.
-        assert!(applications.read(7, start + IDLE * 4, || chrome.switch()));
-        assert_eq!(chrome.counts(), (2, 1));
+        applications.read(7, start + IDLE * 4, || code.switch());
+        assert_eq!(code.counts(), (2, 1));
     }
 
     #[test]
@@ -251,8 +246,8 @@ mod tests {
             On::Untouched
         };
         let start = Instant::now();
-        assert!(!applications.read(3, start, untouched));
-        assert!(!applications.read(3, start + IDLE / 2, untouched));
+        applications.read(3, start, untouched);
+        applications.read(3, start + IDLE / 2, untouched);
         assert!(applications.idle(start + IDLE * 2).is_empty());
         assert!(applications.all().is_empty());
         // Asked once per stay in the list, not at each read.
@@ -262,30 +257,30 @@ mod tests {
     #[test]
     fn only_the_idle_application_is_switched_off() {
         let mut applications = applications();
-        let (chrome, slack) = (Counted::default(), Counted::default());
+        let (code, slack) = (Counted::default(), Counted::default());
         let start = Instant::now();
-        applications.read(1, start, || chrome.switch());
+        applications.read(1, start, || code.switch());
         applications.read(2, start + IDLE / 2, || slack.switch());
         assert_eq!(applications.next_idle(), Some(start + IDLE));
         applications
             .idle(start + IDLE)
             .into_iter()
             .for_each(|off| off());
-        assert_eq!((chrome.counts(), slack.counts()), ((1, 1), (1, 0)));
+        assert_eq!((code.counts(), slack.counts()), ((1, 1), (1, 0)));
         assert_eq!(applications.next_idle(), Some(start + IDLE / 2 + IDLE));
     }
 
     #[test]
     fn a_withdrawal_switches_off_every_application() {
         static SWITCH: Switch<i32> = Switch::new();
-        let (chrome, slack) = (Counted::default(), Counted::default());
-        SWITCH.read(1, || chrome.switch());
+        let (code, slack) = (Counted::default(), Counted::default());
+        SWITCH.read(1, || code.switch());
         SWITCH.read(2, || slack.switch());
         SWITCH.release_all();
-        assert_eq!((chrome.counts(), slack.counts()), ((1, 1), (1, 1)));
-        // The thread ends at its next wake-up: no application is left.
-        assert!(SWITCH.read(1, || chrome.switch()));
+        assert_eq!((code.counts(), slack.counts()), ((1, 1), (1, 1)));
+        // The next read switches the application on again.
+        SWITCH.read(1, || code.switch());
         SWITCH.release_all();
-        assert_eq!(chrome.counts(), (2, 2));
+        assert_eq!(code.counts(), (2, 2));
     }
 }

@@ -24,12 +24,7 @@ use core_graphics::{
         kCGWindowOwnerName, kCGWindowOwnerPID,
     },
 };
-use std::{
-    ffi::c_void,
-    sync::Once,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{ffi::c_void, sync::Once, time::Duration};
 
 type AXError = i32;
 /// The application did not answer in time, or is gone.
@@ -156,7 +151,7 @@ pub fn read(tree: &mut Tree) -> Result<(), Unread> {
     unsafe { AXUIElementSetMessagingTimeout(system.as_CFTypeRef(), ANSWER_TIMEOUT) };
     let attributes = CFArray::from_CFTypes(&ATTRIBUTES.map(CFString::from_static_string));
     let windows = windows_on_screen();
-    let focus = focused_window(&system, &windows, &attributes, tree.deadline());
+    let focus = focused_window(&system, &windows, &attributes);
     let focused_index = match &focus {
         Ok(Some(focus)) => focus.position_in(&windows),
         _ => None,
@@ -238,7 +233,6 @@ fn focused_window(
     system: &CFType,
     windows: &[Listed],
     attributes: &CFArray<CFString>,
-    deadline: Instant,
 ) -> Result<Option<Focus>, AXError> {
     let front = || owned(unsafe { AXUIElementCreateApplication(windows.first()?.pid) });
     let Some(application) = attribute(system, "AXFocusedApplication")
@@ -262,11 +256,9 @@ fn focused_window(
         Err(AX_CANNOT_COMPLETE) => return Err(AX_CANNOT_COMPLETE),
         Err(_) => return Ok(None),
     };
-    // After the application answered, so one that hangs is not asked.
-    if SWITCH.read(pid, || switch_on(pid)) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        thread::sleep(TREE_WAIT.min(left / 2));
-    }
+    // After the application answered, so one that hangs is not asked. The
+    // tree comes some seconds later, so this read does not wait for it.
+    SWITCH.read(pid, || switch_on(pid));
     let window = Reading::read(&window, attributes)?;
     Ok(Some(Focus {
         application,
@@ -485,9 +477,6 @@ static SWITCH: Switch<i32> = Switch::new();
 pub fn switch_off_all() {
     SWITCH.release_all();
 }
-/// How long the first read of an application that it switched on waits for
-/// the tree of its pages, at most half of the time that the read has left.
-const TREE_WAIT: Duration = Duration::from_millis(300);
 
 /// Chromium and Electron build the tree of their pages only for a client
 /// that asks. `AXManualAccessibility` asks for the tree alone. A Chromium

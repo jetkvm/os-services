@@ -275,7 +275,7 @@ impl Tree {
     }
 
     /// When the read must end.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
