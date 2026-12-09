@@ -1,7 +1,7 @@
 # perf's noise window on Windows (see tools/e2e/probe): a borderless window
 # on the screen that OS Services captures, the one whose monitor shows the
-# KVM's EDID (PnP ID JET). It redraws a grid of gray blocks, each one of 16
-# grays, every interval, so the screen changes at each refresh and the
+# KVM's EDID (PnP ID TSB, or JET from older firmware). It redraws a grid of
+# gray blocks, each one of 16 grays, every interval, so the screen changes at each refresh and the
 # capture, not the window, sets the frame rate. A WinForms timer would end on the 15.6 ms Windows timer
 # tick, and waiting for each composition with DwmFlush reached 43 redraws a
 # second on a VM with two screens. The window is C#, and its noise frames
@@ -34,7 +34,7 @@ function Get-MonitorId([string]$DeviceName) {
     $Monitor.Size = [System.Runtime.InteropServices.Marshal]::SizeOf($Monitor)
     if ([E2E.Native]::EnumDisplayDevices($DeviceName, 0, [ref]$Monitor, 0)) { $Monitor.Id } else { '' }
 }
-$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorId $_.DeviceName) -like 'MONITOR\JET*' })
+$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorId $_.DeviceName) -match '^MONITOR\\(TSB|JET)' })
 if ($Screens.Count -ne 1) { throw "$($Screens.Count) screens show the KVM's EDID, not one" }
 $Screen = $Screens[0]
 

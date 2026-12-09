@@ -23,9 +23,16 @@ pub use windows::{Com, Display, Output};
 
 use std::io;
 
-/// The manufacturer id "JET" in the EDID the KVM presents, as EDID bytes
-/// 8 and 9 store it.
-pub const JETKVM_EDID_VENDOR: u16 = 0x28b4;
+/// The manufacturer ids in the EDID a JetKVM presents, as EDID bytes 8 and
+/// 9 store them: "TSB", and "JET" from the firmware released before the
+/// change to "TSB". "JET" is the id of JET POWER TECHNOLOGY CO., LTD., so
+/// no new firmware presents it.
+const JETKVM_EDID_VENDORS: [u16; 2] = [0x5262, 0x28b4];
+
+/// True for a manufacturer id that a JetKVM presents in its EDID.
+pub fn is_jetkvm_edid_vendor(vendor: u16) -> bool {
+    JETKVM_EDID_VENDORS.contains(&vendor)
+}
 
 /// The online display with this name.
 pub fn find_online(name: &str) -> io::Result<Option<Display>> {

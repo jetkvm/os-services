@@ -151,20 +151,28 @@ pub(super) fn kvm_display_names() -> HashSet<String> {
     CGDisplay::active_displays()
         .unwrap_or_default()
         .into_iter()
-        .filter(|id| CGDisplay::new(*id).vendor_number() == u32::from(super::JETKVM_EDID_VENDOR))
+        .filter(|id| is_kvm_display(CGDisplay::new(*id)))
         .map(|id| id.to_string())
         .collect()
 }
 
+/// True when the display has the KVM's EDID.
+#[cfg(target_os = "macos")]
+pub(super) fn is_kvm_display(display: core_graphics::display::CGDisplay) -> bool {
+    u16::try_from(display.vendor_number()).is_ok_and(super::is_jetkvm_edid_vendor)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn kvm_display_names() -> HashSet<String> {
-    let vendor = super::JETKVM_EDID_VENDOR.to_be_bytes();
     Display::all()
         .unwrap_or_default()
         .into_iter()
         .filter(|display| {
-            std::fs::read(format!("/sys/class/drm/{}/edid", display.name()))
-                .is_ok_and(|edid| edid.get(8..10) == Some(&vendor))
+            std::fs::read(format!("/sys/class/drm/{}/edid", display.name())).is_ok_and(|edid| {
+                edid.get(8..10).is_some_and(|vendor| {
+                    super::is_jetkvm_edid_vendor(u16::from_be_bytes([vendor[0], vendor[1]]))
+                })
+            })
         })
         .map(|display| display.name())
         .collect()
@@ -181,7 +189,7 @@ pub(super) fn kvm_display_names() -> HashSet<String> {
 
 #[cfg(windows)]
 pub(super) mod windows {
-    use crate::video::display::{windows::wide_string, JETKVM_EDID_VENDOR};
+    use crate::video::display::{is_jetkvm_edid_vendor, windows::wide_string};
     use std::mem;
     use winapi::shared::minwindef::UINT;
     use winapi::um::wingdi::{
@@ -250,8 +258,8 @@ pub(super) mod windows {
             return false;
         }
         let vendor = target.edidManufactureId;
-        vendor == JETKVM_EDID_VENDOR
-            || vendor == JETKVM_EDID_VENDOR.swap_bytes()
+        is_jetkvm_edid_vendor(vendor)
+            || is_jetkvm_edid_vendor(vendor.swap_bytes())
             || wide_string(&target.monitorFriendlyDeviceName)
                 .to_ascii_uppercase()
                 .starts_with("JETKVM")

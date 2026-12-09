@@ -1,6 +1,6 @@
 # The perf check's key window on Windows: a borderless window on the screen
-# with the KVM's EDID (PnP ID JET), at the place that tools/e2e/probe
-# gives, whose five blocks show the last letter typed (a is 1, z is 26, the
+# with the KVM's EDID (PnP ID TSB, or JET from older firmware), at the
+# place that tools/e2e/probe gives, whose five blocks show the last letter typed (a is 1, z is 26, the
 # first block is the highest bit, white is 1). It stays in front, takes the
 # keyboard focus back when it loses it, and appends lines to the window log:
 # "ready" once it shows, and one each time it lost the focus.
@@ -28,7 +28,7 @@ function Get-MonitorId([string]$DeviceName) {
     $Monitor.Size = [System.Runtime.InteropServices.Marshal]::SizeOf($Monitor)
     if ([E2EKeys.Native]::EnumDisplayDevices($DeviceName, 0, [ref]$Monitor, 0)) { $Monitor.Id } else { '' }
 }
-$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorId $_.DeviceName) -like 'MONITOR\JET*' })
+$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorId $_.DeviceName) -match '^MONITOR\\(TSB|JET)' })
 if ($Screens.Count -ne 1) { throw "$($Screens.Count) screens show the KVM's EDID, not one" }
 $Screen = $Screens[0].Bounds
 

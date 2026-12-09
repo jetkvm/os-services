@@ -176,7 +176,6 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
-    use crate::video::display::JETKVM_EDID_VENDOR;
     use core_graphics::display::{
         kCGDisplayShowDuplicateLowResolutionModes, kDisplayModeDefaultFlag, CFArrayGetCount,
         CFArrayGetValueAtIndex, CFDictionaryRef, CFRelease, CGConfigureDisplayWithDisplayMode,
@@ -286,7 +285,7 @@ mod platform {
         let active = CGDisplay::active_displays()
             .map_err(|error| format!("could not enumerate macOS displays: {error}"))?;
         let target = CGDisplay::new(target_id);
-        if !active.contains(&target_id) || target.vendor_number() != u32::from(JETKVM_EDID_VENDOR) {
+        if !active.contains(&target_id) || !select::is_kvm_display(target) {
             return Err(format!("{display_name} is not an active KVM display").into());
         }
         let Some(reference) = active

@@ -17,10 +17,13 @@ import (
 	"time"
 )
 
-// EDIDVendor is the manufacturer id "JET" in the EDID that the KVM presents,
-// as EDID bytes 8 and 9 read big-endian. The service captures the screen
-// with this EDID, so the windows open on it.
-const EDIDVendor = 0x28b4
+// IsEDIDVendor is true for a manufacturer id in the EDID that the KVM
+// presents, as EDID bytes 8 and 9 read big-endian: "TSB", or "JET" from the
+// firmware released before the change to "TSB". The service captures the
+// screen with this EDID, so the windows open on it.
+func IsEDIDVendor(vendor uint16) bool {
+	return vendor == 0x5262 || vendor == 0x28b4
+}
 
 // The noise window: the left half of the screen, below the Mac's menu bar.
 const (

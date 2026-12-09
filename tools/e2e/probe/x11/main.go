@@ -157,7 +157,7 @@ func kvmScreenNow(conn *xgb.Conn, root xproto.Window) (*randr.GetCrtcInfoReply, 
 			continue
 		}
 		edids++
-		if len(edid.Data) >= 10 && uint16(edid.Data[8])<<8|uint16(edid.Data[9]) == probe.EDIDVendor {
+		if len(edid.Data) >= 10 && probe.IsEDIDVendor(uint16(edid.Data[8])<<8|uint16(edid.Data[9])) {
 			screens = append(screens, crtc)
 		}
 	}

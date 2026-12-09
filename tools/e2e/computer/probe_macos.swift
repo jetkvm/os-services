@@ -115,10 +115,11 @@ final class FocusKeeper: NSObject, NSWindowDelegate {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-// The service captures the display with the KVM's EDID vendor ("JET").
+// The service captures the display with the KVM's EDID vendor: "TSB", or
+// "JET" from the firmware released before the change to "TSB".
 let kvmScreens = NSScreen.screens.filter { screen in
     guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-    return CGDisplayVendorNumber(CGDirectDisplayID(id.uint32Value)) == 0x28b4
+    return [0x5262, 0x28b4].contains(CGDisplayVendorNumber(CGDirectDisplayID(id.uint32Value)))
 }
 guard kvmScreens.count == 1 else {
     FileHandle.standardError.write("\(kvmScreens.count) screens show the KVM's EDID, not one\n".data(using: .utf8)!)
