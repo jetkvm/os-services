@@ -75,11 +75,11 @@ If packets did not arrive, also not as a retransmission, the line ends with the 
 Each system has a small program for the windows:
 
 - **Linux:** `tools/e2e/probe/x11`, for X11 and Xwayland.
-  - It finds the screen by the EDID of its RandR output. Xwayland gives its outputs no EDID, so on Xwayland it uses the only connected screen.
+  - It finds the screen by the monitor name in the EDID of its RandR output. Xwayland gives its outputs no EDID, so on Xwayland it uses the only connected screen.
   - The key window is a normal window, because a Wayland compositor gives the keyboard focus only to a window that it manages and that the user clicked. A window manager can put the window in a different position or below a title bar. For this reason, the window writes the position of its content after "ready", and again after each move. It writes the position on the screen of the KVM, where `perf` reads the blocks. It also writes the position on the full desktop, where `perf` clicks, because the absolute pointer of the KVM covers the full desktop on X11.
   - `perf` builds it as a static program and copies it to the computer. It runs as a unit of the systemd user manager of the user, which has the variables of the desktop.
-- **Windows:** `tools/e2e/computer/noise_windows.ps1` and `keys_windows.ps1`. They run as interactive tasks in the signed-in session, and find the screen by the PnP ID of the monitor.
-- **macOS:** `tools/e2e/computer/probe_macos.swift`. The Mac compiles it when it changes, and starts it as a launch agent in the session that has the screen. It finds the screen by the vendor number of the display.
+- **Windows:** `tools/e2e/computer/noise_windows.ps1` and `keys_windows.ps1`. They run as interactive tasks in the signed-in session, and find the screen by the name of the monitor.
+- **macOS:** `tools/e2e/computer/probe_macos.swift`. The Mac compiles it when it changes, and starts it as a launch agent in the session that has the screen. It finds the screen by the name of the display.
 
 ## Limits
 

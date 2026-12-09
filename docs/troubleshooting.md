@@ -274,7 +274,7 @@ After this line, the log shows `Failed to created derived device context: -5`, `
 <details>
 <summary><code>multiple KVM displays</code></summary>
 
-**Cause:** More than one display has the EDID of the KVM.
+**Cause:** More than one display has a monitor name that starts with `JetKVM`.
 
 **Fix:** Select the capture display in the KVM's web UI.
 

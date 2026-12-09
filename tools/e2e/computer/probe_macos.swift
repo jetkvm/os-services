@@ -1,5 +1,5 @@
 // perf's windows on macOS (see tools/e2e/probe), on the screen whose
-// display has the KVM's EDID vendor, above other windows:
+// display has the KVM's monitor name, above other windows:
 //
 //	probe noise left top width height columns rows interval-ms window.log
 //	probe keys left top width height window.log
@@ -115,12 +115,9 @@ final class FocusKeeper: NSObject, NSWindowDelegate {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-// The service captures the display with the KVM's EDID vendor: "TSB", or
-// "JET" from the firmware released before the change to "TSB".
-let kvmScreens = NSScreen.screens.filter { screen in
-    guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
-    return [0x5262, 0x28b4].contains(CGDisplayVendorNumber(CGDirectDisplayID(id.uint32Value)))
-}
+// The service captures the display with the KVM's monitor name, which
+// starts with "JetKVM".
+let kvmScreens = NSScreen.screens.filter { $0.localizedName.lowercased().hasPrefix("jetkvm") }
 guard kvmScreens.count == 1 else {
     FileHandle.standardError.write("\(kvmScreens.count) screens show the KVM's EDID, not one\n".data(using: .utf8)!)
     exit(1)

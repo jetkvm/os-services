@@ -14,15 +14,33 @@ package probe
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
-// IsEDIDVendor is true for a manufacturer id in the EDID that the KVM
-// presents, as EDID bytes 8 and 9 read big-endian: "TSB", or "JET" from the
-// firmware released before the change to "TSB". The service captures the
-// screen with this EDID, so the windows open on it.
-func IsEDIDVendor(vendor uint16) bool {
-	return vendor == 0x5262 || vendor == 0x28b4
+// kvmMonitorName is how the monitor name starts in each EDID that the KVM
+// presents, for example "JetKVM Guest".
+const kvmMonitorName = "JetKVM"
+
+// IsKVMMonitorName is true for the monitor name of the screen that the KVM
+// presents. The service captures the screen with this name, so the windows
+// open on it.
+func IsKVMMonitorName(name string) bool {
+	return len(name) >= len(kvmMonitorName) && strings.EqualFold(name[:len(kvmMonitorName)], kvmMonitorName)
+}
+
+// MonitorName is the monitor name in an EDID: the text of the display
+// descriptor with tag 0xFC in the base block, up to its line feed. An EDID
+// without that descriptor has the name "".
+func MonitorName(edid []byte) string {
+	for at := 54; at+18 <= len(edid) && at < 126; at += 18 {
+		descriptor := edid[at : at+18]
+		if descriptor[0] == 0 && descriptor[1] == 0 && descriptor[2] == 0 && descriptor[3] == 0xfc {
+			name, _, _ := strings.Cut(string(descriptor[5:]), "\n")
+			return strings.TrimRight(name, " ")
+		}
+	}
+	return ""
 }
 
 // The noise window: the left half of the screen, below the Mac's menu bar.

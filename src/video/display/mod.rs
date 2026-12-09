@@ -23,15 +23,28 @@ pub use windows::{Com, Display, Output};
 
 use std::io;
 
-/// The manufacturer ids in the EDID a JetKVM presents, as EDID bytes 8 and
-/// 9 store them: "TSB", and "JET" from the firmware released before the
-/// change to "TSB". "JET" is the id of JET POWER TECHNOLOGY CO., LTD., so
-/// no new firmware presents it.
-const JETKVM_EDID_VENDORS: [u16; 2] = [0x5262, 0x28b4];
+/// How the monitor name starts in each EDID that a JetKVM presents, for
+/// example "JetKVM v1" and "JetKVM Guest".
+const JETKVM_MONITOR_NAME: &str = "JetKVM";
 
-/// True for a manufacturer id that a JetKVM presents in its EDID.
-pub fn is_jetkvm_edid_vendor(vendor: u16) -> bool {
-    JETKVM_EDID_VENDORS.contains(&vendor)
+/// True for the monitor name of a display that a JetKVM presents. The
+/// name tells the KVM display from the others: the manufacturer id of its
+/// EDID does not, because a JetKVM has no id of its own.
+pub fn is_jetkvm_monitor_name(name: &str) -> bool {
+    name.get(..JETKVM_MONITOR_NAME.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(JETKVM_MONITOR_NAME))
+}
+
+/// The monitor name in an EDID: the text of the display descriptor with
+/// tag 0xFC in the base block, up to its line feed.
+#[cfg(any(target_os = "linux", test))]
+pub fn edid_monitor_name(edid: &[u8]) -> Option<String> {
+    let descriptor = edid
+        .get(54..126)?
+        .chunks_exact(18)
+        .find(|descriptor| descriptor[..4] == [0, 0, 0, 0xfc])?;
+    let text = descriptor[5..].split(|&byte| byte == b'\n').next()?;
+    Some(String::from_utf8_lossy(text).trim_end().to_string())
 }
 
 /// The online display with this name.
@@ -68,4 +81,38 @@ pub fn describe(displays: &[Display]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The base block of the EDID that the JetKVM firmware builds for OS
+    /// Services at 1920x1080.
+    const JETKVM_GUEST: &str = "00FFFFFFFFFFFF0028B412404D3C2B1A24240103802C187856EE91A3544C99260F505400000001010101010101010101010101010101023A801871382D40582C4500BBF91000001E000000FC004A65744B564D2047756573740A000000FD0017781E8C3C000A202020202020000000FF004A4B564731413242334334440A01C8";
+    /// The base block of a DELL D2721H.
+    const DELL: &str = "00FFFFFFFFFFFF0010AC132045393639201E0103803C22782ACD25A3574B9F270D5054A54B00714F8180A9C0D1C00101010101010101023A801871382D40582C450056502100001E000000FF00335335475132330A2020202020000000FC0044454C4C204432373231480A20000000FD00384C1E5311000A2020202020200181";
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_monitor_name_in_the_edid_tells_the_kvm_display_from_another() {
+        let name = edid_monitor_name(&bytes(JETKVM_GUEST)).unwrap();
+        assert_eq!(name, "JetKVM Guest");
+        assert!(is_jetkvm_monitor_name(&name));
+
+        let name = edid_monitor_name(&bytes(DELL)).unwrap();
+        assert_eq!(name, "DELL D2721H");
+        assert!(!is_jetkvm_monitor_name(&name));
+    }
+
+    #[test]
+    fn a_connector_without_an_edid_has_no_monitor_name() {
+        assert_eq!(edid_monitor_name(&[]), None);
+    }
 }

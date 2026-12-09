@@ -285,7 +285,7 @@ mod platform {
         let active = CGDisplay::active_displays()
             .map_err(|error| format!("could not enumerate macOS displays: {error}"))?;
         let target = CGDisplay::new(target_id);
-        if !active.contains(&target_id) || !select::is_kvm_display(target) {
+        if !active.contains(&target_id) || !select::is_kvm_display(target_id) {
             return Err(format!("{display_name} is not an active KVM display").into());
         }
         let Some(reference) = active

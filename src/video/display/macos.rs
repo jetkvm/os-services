@@ -1,7 +1,12 @@
 //! macOS displays, named by their CGDirectDisplayID and sized in pixels.
 
+use core_foundation::{
+    base::{CFType, TCFType},
+    dictionary::{CFDictionary, CFDictionaryRef},
+    string::CFString,
+};
 use core_graphics::display::{CGDirectDisplayID, CGDisplay};
-use std::io;
+use std::{ffi::c_void, io, mem, sync::OnceLock};
 
 extern "C" {
     fn CGGetOnlineDisplayList(
@@ -10,6 +15,44 @@ extern "C" {
         count: *mut u32,
     ) -> i32;
     fn CGDisplayIsOnline(display: CGDirectDisplayID) -> u32;
+}
+
+/// The monitor name that macOS shows for the display, which is the name in
+/// its EDID. CoreGraphics does not give it, and NSScreen lists only one
+/// display of a set of mirrors, so it comes from CoreDisplay's description
+/// of the display. That call is not in the macOS SDK, so it is looked up
+/// when the program runs. On a system without it, no display has a name.
+pub fn monitor_name(id: CGDirectDisplayID) -> Option<String> {
+    type CreateInfo = unsafe extern "C" fn(CGDirectDisplayID) -> CFDictionaryRef;
+    static CREATE_INFO: OnceLock<Option<CreateInfo>> = OnceLock::new();
+    let create_info = (*CREATE_INFO.get_or_init(|| unsafe {
+        let framework = libc::dlopen(
+            c"/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay".as_ptr(),
+            libc::RTLD_LAZY,
+        );
+        if framework.is_null() {
+            return None;
+        }
+        let symbol = libc::dlsym(
+            framework,
+            c"CoreDisplay_DisplayCreateInfoDictionary".as_ptr(),
+        );
+        (!symbol.is_null()).then(|| mem::transmute::<*mut c_void, CreateInfo>(symbol))
+    }))?;
+    let info = unsafe { create_info(id) };
+    if info.is_null() {
+        return None;
+    }
+    let info: CFDictionary<CFString, CFType> =
+        unsafe { CFDictionary::wrap_under_create_rule(info) };
+    // The description has the name one time for each language. A name
+    // from an EDID is the same text in all of them.
+    let names = info
+        .find(CFString::from_static_string("DisplayProductName"))?
+        .downcast::<CFDictionary>()?;
+    let (_, names) = names.get_keys_and_values();
+    let name = unsafe { CFType::wrap_under_get_rule(*names.first()?) };
+    Some(name.downcast::<CFString>()?.to_string())
 }
 
 pub struct Display(CGDirectDisplayID);

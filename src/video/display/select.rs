@@ -143,23 +143,23 @@ fn inactive_name(
     }
 }
 
-/// The names of the displays whose EDID the KVM presents.
+/// The names of the displays whose EDID the KVM presents: those whose
+/// monitor name is a JetKVM's.
 #[cfg(target_os = "macos")]
 pub(super) fn kvm_display_names() -> HashSet<String> {
-    use core_graphics::display::CGDisplay;
     // A macOS display is named by its CGDirectDisplayID.
-    CGDisplay::active_displays()
+    core_graphics::display::CGDisplay::active_displays()
         .unwrap_or_default()
         .into_iter()
-        .filter(|id| is_kvm_display(CGDisplay::new(*id)))
+        .filter(|id| is_kvm_display(*id))
         .map(|id| id.to_string())
         .collect()
 }
 
 /// True when the display has the KVM's EDID.
 #[cfg(target_os = "macos")]
-pub(super) fn is_kvm_display(display: core_graphics::display::CGDisplay) -> bool {
-    u16::try_from(display.vendor_number()).is_ok_and(super::is_jetkvm_edid_vendor)
+pub(super) fn is_kvm_display(id: u32) -> bool {
+    super::macos::monitor_name(id).is_some_and(|name| super::is_jetkvm_monitor_name(&name))
 }
 
 #[cfg(target_os = "linux")]
@@ -168,11 +168,10 @@ pub(super) fn kvm_display_names() -> HashSet<String> {
         .unwrap_or_default()
         .into_iter()
         .filter(|display| {
-            std::fs::read(format!("/sys/class/drm/{}/edid", display.name())).is_ok_and(|edid| {
-                edid.get(8..10).is_some_and(|vendor| {
-                    super::is_jetkvm_edid_vendor(u16::from_be_bytes([vendor[0], vendor[1]]))
-                })
-            })
+            std::fs::read(format!("/sys/class/drm/{}/edid", display.name()))
+                .ok()
+                .and_then(|edid| super::edid_monitor_name(&edid))
+                .is_some_and(|name| super::is_jetkvm_monitor_name(&name))
         })
         .map(|display| display.name())
         .collect()
@@ -189,7 +188,7 @@ pub(super) fn kvm_display_names() -> HashSet<String> {
 
 #[cfg(windows)]
 pub(super) mod windows {
-    use crate::video::display::{is_jetkvm_edid_vendor, windows::wide_string};
+    use crate::video::display::{is_jetkvm_monitor_name, windows::wide_string};
     use std::mem;
     use winapi::shared::minwindef::UINT;
     use winapi::um::wingdi::{
@@ -245,9 +244,8 @@ pub(super) mod windows {
         paths
     }
 
-    /// True when the path's monitor has the KVM's EDID. Some systems report
-    /// the manufacturer id byte-swapped; the friendly name covers those
-    /// that report neither.
+    /// True when the path's monitor has the KVM's EDID. The friendly name
+    /// of a monitor is the monitor name in its EDID.
     pub fn is_kvm_target(path: &DISPLAYCONFIG_PATH_INFO) -> bool {
         let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = unsafe { mem::zeroed() };
         target.header._type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
@@ -257,12 +255,7 @@ pub(super) mod windows {
         if unsafe { DisplayConfigGetDeviceInfo(&mut target.header) } != 0 {
             return false;
         }
-        let vendor = target.edidManufactureId;
-        is_jetkvm_edid_vendor(vendor)
-            || is_jetkvm_edid_vendor(vendor.swap_bytes())
-            || wide_string(&target.monitorFriendlyDeviceName)
-                .to_ascii_uppercase()
-                .starts_with("JETKVM")
+        is_jetkvm_monitor_name(&wide_string(&target.monitorFriendlyDeviceName))
     }
 
     /// The size of the mode that the EDID of the path's monitor prefers.
