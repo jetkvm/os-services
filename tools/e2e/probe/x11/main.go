@@ -113,7 +113,7 @@ func open(left, top, width, height float64, events uint32, managed bool) (*windo
 const screenWait = 20 * time.Second
 
 // kvmScreen is the place on the root window of the one connected RandR
-// output whose EDID has the KVM's manufacturer id. Xwayland gives its
+// output whose EDID has the KVM's monitor name. Xwayland gives its
 // outputs no EDID; there, the only connected output is the KVM's. While the
 // KVM changes its EDID, the X server has no connected output with that
 // EDID, so kvmScreen looks again until screenWait is over.
@@ -157,7 +157,7 @@ func kvmScreenNow(conn *xgb.Conn, root xproto.Window) (*randr.GetCrtcInfoReply, 
 			continue
 		}
 		edids++
-		if len(edid.Data) >= 10 && uint16(edid.Data[8])<<8|uint16(edid.Data[9]) == probe.EDIDVendor {
+		if probe.IsKVMMonitorName(probe.MonitorName(edid.Data)) {
 			screens = append(screens, crtc)
 		}
 	}

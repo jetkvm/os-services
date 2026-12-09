@@ -1,6 +1,6 @@
 # The perf check's key window on Windows: a borderless window on the screen
-# with the KVM's EDID (PnP ID JET), at the place that tools/e2e/probe
-# gives, whose five blocks show the last letter typed (a is 1, z is 26, the
+# with the KVM's EDID (its monitor name starts with JetKVM), at the
+# place that tools/e2e/probe gives, whose five blocks show the last letter typed (a is 1, z is 26, the
 # first block is the highest bit, white is 1). It stays in front, takes the
 # keyboard focus back when it loses it, and appends lines to the window log:
 # "ready" once it shows, and one each time it lost the focus.
@@ -23,12 +23,18 @@ public static extern bool EnumDisplayDevices(string device, int index, ref Displ
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-function Get-MonitorId([string]$DeviceName) {
+# The monitor name in the EDID of a screen's monitor. Flag 1 makes
+# EnumDisplayDevices give the interface name of the monitor, which holds the
+# instance name that WmiMonitorID has with "_0" at its end.
+function Get-MonitorName([string]$DeviceName) {
     $Monitor = New-Object E2EKeys.Native+DisplayDevice
     $Monitor.Size = [System.Runtime.InteropServices.Marshal]::SizeOf($Monitor)
-    if ([E2EKeys.Native]::EnumDisplayDevices($DeviceName, 0, [ref]$Monitor, 0)) { $Monitor.Id } else { '' }
+    if (-not [E2EKeys.Native]::EnumDisplayDevices($DeviceName, 0, [ref]$Monitor, 1)) { return '' }
+    $Instance = ($Monitor.Id -replace '^\\\\\?\\', '' -replace '#\{[^}]*\}$', '').Replace('#', '\') + '_0'
+    $Id = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID | Where-Object { $_.InstanceName -eq $Instance }
+    if ($Id) { -join ($Id.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ }) } else { '' }
 }
-$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorId $_.DeviceName) -like 'MONITOR\JET*' })
+$Screens = @([System.Windows.Forms.Screen]::AllScreens | Where-Object { (Get-MonitorName $_.DeviceName) -like 'JetKVM*' })
 if ($Screens.Count -ne 1) { throw "$($Screens.Count) screens show the KVM's EDID, not one" }
 $Screen = $Screens[0].Bounds
 
