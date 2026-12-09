@@ -482,22 +482,21 @@ pub fn switch_off_all() {
 /// that asks. `AXManualAccessibility` asks for the tree alone. A Chromium
 /// browser that does not know it takes `AXEnhancedUserInterface`, which
 /// other applications must not get: it also changes how they place their
-/// windows. A screen reader such as VoiceOver sets
-/// `AXEnhancedUserInterface` on each application; such an application
-/// stays as it is, so that the switch off does not take the tree from the
-/// screen reader.
+/// windows. An application that has either on already stays as it is, so
+/// that the switch off does not take the tree from another client. A
+/// screen reader such as VoiceOver sets `AXEnhancedUserInterface` on each
+/// application.
 fn switch_on(pid: i32) -> On {
     let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
         return On::Untouched;
     };
-    let on = attribute(&application, "AXEnhancedUserInterface")
-        .ok()
-        .and_then(|value| value.downcast::<CFBoolean>())
-        .is_some_and(bool::from);
-    if on {
+    if let Some(name) = ["AXEnhancedUserInterface", "AXManualAccessibility"]
+        .into_iter()
+        .find(|name| is_on(&application, name))
+    {
         eprintln!(
-            "ipkvm-os-services: accessibility: process {pid} has AXEnhancedUserInterface on \
-             already; left as it is"
+            "ipkvm-os-services: accessibility: process {pid} has {name} on already; left as \
+             it is"
         );
         return On::Untouched;
     }
@@ -518,15 +517,37 @@ fn switch_on(pid: i32) -> On {
         _ => return On::Untouched,
     };
     eprintln!("ipkvm-os-services: accessibility: switched on {name} of process {pid}");
-    On::Switched(Box::new(move || {
-        if let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) {
-            let error = set(&application, name, false);
-            eprintln!(
-                "ipkvm-os-services: accessibility: switched off {name} of process {pid} \
-                 (error {error})"
-            );
-        }
-    }))
+    On::Switched(Box::new(move || switch_off(pid, name)))
+}
+
+/// Sets `name` of the application `pid` back to false. A screen reader that
+/// started after the switch on set `AXEnhancedUserInterface`; then an
+/// application that got `AXManualAccessibility` stays on for it. When this
+/// program set `AXEnhancedUserInterface` itself, the two cannot be told
+/// apart, and the screen reader sets it again at the next activation.
+fn switch_off(pid: i32, name: &'static str) {
+    let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+        return;
+    };
+    if name == "AXManualAccessibility" && is_on(&application, "AXEnhancedUserInterface") {
+        eprintln!(
+            "ipkvm-os-services: accessibility: process {pid} has AXEnhancedUserInterface on \
+             now; left on"
+        );
+        return;
+    }
+    let error = set(&application, name, false);
+    eprintln!(
+        "ipkvm-os-services: accessibility: switched off {name} of process {pid} (error {error})"
+    );
+}
+
+/// Whether the true or false attribute `name` of `element` is true.
+fn is_on(element: &CFType, name: &'static str) -> bool {
+    attribute(element, name)
+        .ok()
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .is_some_and(bool::from)
 }
 
 /// Sets a true or false attribute of `element`.

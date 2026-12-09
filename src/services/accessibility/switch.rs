@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     hash::Hash,
     sync::{LazyLock, Mutex, PoisonError},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -136,7 +136,24 @@ impl<K: Eq + Hash + Send + 'static> Switch<K> {
     }
 
     /// Switches off all applications, as when the KVM withdraws the service.
-    pub fn release_all(&self) {
+    /// The switch-offs run on their own thread, because an application that
+    /// hangs holds up each call to it, and the caller can be the session.
+    /// None when the thread did not start and they ran here.
+    pub fn release_all(&'static self) -> Option<JoinHandle<()>> {
+        let spawned = thread::Builder::new()
+            .name("accessibility switch off".into())
+            .spawn(move || self.switch_off_all());
+        match spawned {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("ipkvm-os-services: accessibility switch: {error}");
+                self.switch_off_all();
+                None
+            }
+        }
+    }
+
+    fn switch_off_all(&self) {
         // The lock stays held, so that a read does not switch an
         // application on before its switch off ran.
         let mut state = self.lock();
@@ -274,13 +291,18 @@ mod tests {
     fn a_withdrawal_switches_off_every_application() {
         static SWITCH: Switch<i32> = Switch::new();
         let (code, slack) = (Counted::default(), Counted::default());
+        let release = || {
+            if let Some(handle) = SWITCH.release_all() {
+                handle.join().unwrap();
+            }
+        };
         SWITCH.read(1, || code.switch());
         SWITCH.read(2, || slack.switch());
-        SWITCH.release_all();
+        release();
         assert_eq!((code.counts(), slack.counts()), ((1, 1), (1, 1)));
         // The next read switches the application on again.
         SWITCH.read(1, || code.switch());
-        SWITCH.release_all();
+        release();
         assert_eq!(code.counts(), (2, 2));
     }
 }

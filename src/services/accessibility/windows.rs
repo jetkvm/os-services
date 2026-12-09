@@ -220,10 +220,14 @@ fn controls(tree: &mut Tree, window: HWND) -> windows::core::Result<bool> {
     let class = text(|buffer| unsafe { GetClassNameW(window, buffer) });
     // A Chromium application builds the tree of its pages only after the
     // first request of a UI Automation client. The read waits for it once,
-    // so that its answer has the page.
+    // so that its answer has the page. A read that is out of time sends no
+    // request, so it does not count.
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-    if class.starts_with(CHROMIUM_CLASS) && needs_tree_wait(process, Instant::now()) {
+    if class.starts_with(CHROMIUM_CLASS)
+        && !tree.is_full()
+        && needs_tree_wait(process, Instant::now())
+    {
         drop(whole_window(&automation, &root, tree));
         let left = tree.deadline().saturating_duration_since(Instant::now());
         thread::sleep(TREE_WAIT.min(left / 2));

@@ -59,7 +59,8 @@ pub struct Withdrawals(Arc<Mutex<u32>>);
 impl Withdrawals {
     /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
     /// answer of an earlier read goes out during it or after it. On macOS,
-    /// the applications that the reads switched on are switched off.
+    /// the applications that the reads switched on are switched off, on a
+    /// thread of their own.
     pub fn withdraw(&self, withdraw: impl FnOnce()) {
         let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *count += 1;
@@ -69,7 +70,9 @@ impl Withdrawals {
     }
 
     /// `reply` for a request that arrives now: it sends nothing after a
-    /// later withdrawal.
+    /// later withdrawal. On macOS, such a read can have switched an
+    /// application on after the withdrawal switched them off, so it
+    /// switches them off again.
     pub fn until_withdrawn<T>(
         &self,
         reply: impl Fn(T) + Send + 'static,
@@ -80,6 +83,9 @@ impl Withdrawals {
             let count = count.lock().unwrap_or_else(PoisonError::into_inner);
             if *count == started {
                 reply(answer);
+            } else {
+                #[cfg(target_os = "macos")]
+                platform::switch_off_all();
             }
         }
     }
