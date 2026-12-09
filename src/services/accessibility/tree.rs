@@ -274,6 +274,12 @@ impl Tree {
             || Instant::now() >= self.deadline
     }
 
+    /// When the read must end.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// The read ended before the walk did.
     pub fn cut_short(&mut self) {
         self.truncated = true;

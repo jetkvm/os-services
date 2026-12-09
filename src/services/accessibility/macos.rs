@@ -3,7 +3,10 @@
 //! a program that the user allowed in System Settings > Privacy & Security
 //! > Accessibility. Each control costs one message to its application.
 
-use super::tree::{Bounds, Next, Node, Tree, Unread, Window};
+use super::{
+    switch::{On, Switch},
+    tree::{Bounds, Next, Node, Tree, Unread, Window},
+};
 use crate::protocol::ElementState;
 use core_foundation::{
     array::{CFArray, CFArrayRef},
@@ -21,12 +24,7 @@ use core_graphics::{
         kCGWindowOwnerName, kCGWindowOwnerPID,
     },
 };
-use std::{
-    collections::HashSet,
-    ffi::c_void,
-    sync::{Mutex, Once},
-    time::Duration,
-};
+use std::{ffi::c_void, sync::Once, time::Duration};
 
 type AXError = i32;
 /// The application did not answer in time, or is gone.
@@ -254,12 +252,14 @@ fn focused_window(
         window => window,
     };
     let window = match window {
-        Ok(window) => Reading::read(&window, attributes)?,
+        Ok(window) => window,
         Err(AX_CANNOT_COMPLETE) => return Err(AX_CANNOT_COMPLETE),
         Err(_) => return Ok(None),
     };
-    // After the application answered, so one that hangs is not asked.
-    show_web_content(&application, pid);
+    // After the application answered, so one that hangs is not asked. The
+    // tree comes some seconds later, so this read does not wait for it.
+    SWITCH.read(pid, || switch_on(pid));
+    let window = Reading::read(&window, attributes)?;
     Ok(Some(Focus {
         application,
         window,
@@ -470,29 +470,104 @@ fn role_name(role: &str) -> String {
     role.strip_prefix("AX").unwrap_or(role).to_owned()
 }
 
+/// The applications that a read switched on, by process ID.
+static SWITCH: Switch<i32> = Switch::new();
+
+/// Switches off the applications that the reads switched on, and keeps a
+/// read that is still running from switching one on.
+pub fn switch_off_all() {
+    SWITCH.release_all();
+}
+
+/// Lets reads switch applications on.
+pub fn open_switch() {
+    SWITCH.open();
+}
+
 /// Chromium and Electron build the tree of their pages only for a client
 /// that asks. `AXManualAccessibility` asks for the tree alone. A Chromium
 /// browser that does not know it takes `AXEnhancedUserInterface`, which
 /// other applications must not get: it also changes how they place their
-/// windows. The pages appear some time after the request, so the first
-/// read of such an application can lack them. One request per process.
-fn show_web_content(application: &CFType, pid: i32) {
-    static ASKED: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
-    let mut asked = ASKED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !asked.get_or_insert_with(HashSet::new).insert(pid) {
+/// windows. An application that has either on already stays as it is, so
+/// that the switch off does not take the tree from another client. A
+/// screen reader such as VoiceOver sets `AXEnhancedUserInterface` on each
+/// application.
+fn switch_on(pid: i32) -> On {
+    let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+        return On::Untouched;
+    };
+    if let Some(name) = ["AXEnhancedUserInterface", "AXManualAccessibility"]
+        .into_iter()
+        .find(|name| is_on(&application, name))
+    {
+        eprintln!(
+            "ipkvm-os-services: accessibility: process {pid} has {name} on already; left as \
+             it is"
+        );
+        return On::Untouched;
+    }
+    let name = match set(&application, "AXManualAccessibility", true) {
+        0 => "AXManualAccessibility",
+        AX_ATTRIBUTE_UNSUPPORTED if is_chromium(pid) => {
+            match set(&application, "AXEnhancedUserInterface", true) {
+                0 => "AXEnhancedUserInterface",
+                error => {
+                    eprintln!(
+                        "ipkvm-os-services: accessibility: process {pid} did not take \
+                         AXEnhancedUserInterface (error {error})"
+                    );
+                    return On::Untouched;
+                }
+            }
+        }
+        _ => return On::Untouched,
+    };
+    eprintln!("ipkvm-os-services: accessibility: switched on {name} of process {pid}");
+    On::Switched(Box::new(move || switch_off(pid, name)))
+}
+
+/// Sets `name` of the application `pid` back to false. A screen reader that
+/// started after the switch on set `AXEnhancedUserInterface`; then an
+/// application that got `AXManualAccessibility` stays on for it. When this
+/// program set `AXEnhancedUserInterface` itself, the two cannot be told
+/// apart, and the screen reader sets it again at the next activation.
+fn switch_off(pid: i32, name: &'static str) {
+    let Some(application) = owned(unsafe { AXUIElementCreateApplication(pid) }) else {
+        return;
+    };
+    if name == "AXManualAccessibility" && is_on(&application, "AXEnhancedUserInterface") {
+        eprintln!(
+            "ipkvm-os-services: accessibility: process {pid} has AXEnhancedUserInterface on \
+             now; left on"
+        );
         return;
     }
-    let set = |name: &'static str| unsafe {
-        AXUIElementSetAttributeValue(
-            application.as_CFTypeRef(),
-            CFString::from_static_string(name).as_concrete_TypeRef(),
-            CFBoolean::true_value().as_CFTypeRef(),
-        )
+    let error = set(&application, name, false);
+    eprintln!(
+        "ipkvm-os-services: accessibility: switched off {name} of process {pid} (error {error})"
+    );
+}
+
+/// Whether the true or false attribute `name` of `element` is true.
+fn is_on(element: &CFType, name: &'static str) -> bool {
+    attribute(element, name)
+        .ok()
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .is_some_and(bool::from)
+}
+
+/// Sets a true or false attribute of `element`.
+fn set(element: &CFType, name: &'static str, value: bool) -> AXError {
+    let value = match value {
+        true => CFBoolean::true_value(),
+        false => CFBoolean::false_value(),
     };
-    if set("AXManualAccessibility") == AX_ATTRIBUTE_UNSUPPORTED && is_chromium(pid) {
-        set("AXEnhancedUserInterface");
+    unsafe {
+        AXUIElementSetAttributeValue(
+            element.as_CFTypeRef(),
+            CFString::from_static_string(name).as_concrete_TypeRef(),
+            value.as_CFTypeRef(),
+        )
     }
 }
 

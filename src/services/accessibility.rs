@@ -13,6 +13,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod switch;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod tree;
 #[cfg(windows)]
@@ -39,11 +41,14 @@ pub use linux::on_x11 as supported;
 
 /// Prepares the target for the service when the KVM allows it. On macOS
 /// the user must allow the program to read other applications, and this
-/// asks for it. On Linux, this tells the applications that a reader is
-/// present.
+/// asks for it; reads can switch applications on again after a withdrawal.
+/// On Linux, this tells the applications that a reader is present.
 pub fn allowed_by_kvm() {
     #[cfg(target_os = "macos")]
-    platform::ask_for_access();
+    {
+        platform::ask_for_access();
+        platform::open_switch();
+    }
     #[cfg(target_os = "linux")]
     platform::announce_client();
 }
@@ -56,11 +61,17 @@ pub struct Withdrawals(Arc<Mutex<u32>>);
 
 impl Withdrawals {
     /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
-    /// answer of an earlier read goes out during it or after it.
+    /// answer of an earlier read goes out during it or after it. On macOS,
+    /// the applications that the reads switched on are switched off, and a
+    /// read that is still running switches none on. Each answer of an
+    /// application has a timeout of 0.4 s, so each one that hangs holds
+    /// this up for at most 0.8 s.
     pub fn withdraw(&self, withdraw: impl FnOnce()) {
         let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *count += 1;
         withdraw();
+        #[cfg(target_os = "macos")]
+        platform::switch_off_all();
     }
 
     /// `reply` for a request that arrives now: it sends nothing after a
