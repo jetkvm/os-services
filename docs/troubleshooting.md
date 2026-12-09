@@ -283,9 +283,9 @@ After this line, the log shows `Failed to created derived device context: -5`, `
 <details>
 <summary><code>KVM display not found</code></summary>
 
-**Cause:** The KVM display did not appear in 10 seconds. If you did not select a display in the KVM's web UI, the service looks only for a JetKVM display.
+**Cause:** The KVM display did not appear in 10 seconds. If you did not select a display in the KVM's web UI, the service looks only for a display whose monitor name starts with `JetKVM`.
 
-**Fix:** Make sure that the KVM display is on in the display settings of the computer. If the KVM is not a JetKVM, select the capture display in the KVM's web UI. The log line shows the displays that the service found.
+**Fix:** Make sure that the KVM display is on in the display settings of the computer. If the service still does not find it, select the capture display in the KVM's web UI. This is necessary when the KVM is not a JetKVM, when it presents a custom EDID, or when the system does not give the service the monitor names. The log line shows the displays that the service found.
 
 </details>
 
