@@ -97,6 +97,9 @@ struct State<K> {
     applications: Applications<K>,
     /// A thread waits for the next application to become idle.
     watching: bool,
+    /// The KVM withdrew the service: a read that is still running switches
+    /// no application on.
+    closed: bool,
 }
 
 /// The applications of this program that are on, with the thread that
@@ -114,15 +117,19 @@ impl<K: Eq + Hash + Send + 'static> Switch<K> {
                         entries: HashMap::new(),
                     },
                     watching: false,
+                    closed: false,
                 })
             }),
         }
     }
 
     /// Notes a read of the application `key`, and switches it on with `on`
-    /// at its first read.
+    /// at its first read. Does nothing while the switch is closed.
     pub fn read(&'static self, key: K, on: impl FnOnce() -> On) {
         let mut state = self.lock();
+        if state.closed {
+            return;
+        }
         state.applications.read(key, Instant::now(), on);
         if !state.watching {
             let spawned = thread::Builder::new()
@@ -135,14 +142,21 @@ impl<K: Eq + Hash + Send + 'static> Switch<K> {
         }
     }
 
-    /// Switches off all applications, as when the KVM withdraws the service.
-    /// An application that hangs holds this up for the timeout of its
-    /// answers.
+    /// Switches off all applications and closes the switch, as when the KVM
+    /// withdraws the service. An application that hangs holds this up for
+    /// the timeout of its answers.
     pub fn release_all(&self) {
         // The lock stays held, so that a read does not switch an
         // application on before its switch off ran.
         let mut state = self.lock();
+        state.closed = true;
         state.applications.all().into_iter().for_each(|off| off());
+    }
+
+    /// Lets reads switch applications on again, as when the KVM allows the
+    /// service.
+    pub fn open(&self) {
+        self.lock().closed = false;
     }
 
     fn watch(&self) {
@@ -280,7 +294,11 @@ mod tests {
         SWITCH.read(2, || slack.switch());
         SWITCH.release_all();
         assert_eq!((code.counts(), slack.counts()), ((1, 1), (1, 1)));
-        // The next read switches the application on again.
+        // A read that was still running switches nothing on.
+        SWITCH.read(1, || code.switch());
+        assert_eq!(code.counts(), (1, 1));
+        // After the KVM allows the service again, a read does.
+        SWITCH.open();
         SWITCH.read(1, || code.switch());
         SWITCH.release_all();
         assert_eq!(code.counts(), (2, 2));

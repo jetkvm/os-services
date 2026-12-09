@@ -473,9 +473,15 @@ fn role_name(role: &str) -> String {
 /// The applications that a read switched on, by process ID.
 static SWITCH: Switch<i32> = Switch::new();
 
-/// Switches off the applications that the reads switched on.
+/// Switches off the applications that the reads switched on, and keeps a
+/// read that is still running from switching one on.
 pub fn switch_off_all() {
     SWITCH.release_all();
+}
+
+/// Lets reads switch applications on.
+pub fn open_switch() {
+    SWITCH.open();
 }
 
 /// Chromium and Electron build the tree of their pages only for a client
