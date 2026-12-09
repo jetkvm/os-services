@@ -59,8 +59,9 @@ pub struct Withdrawals(Arc<Mutex<u32>>);
 impl Withdrawals {
     /// Counts a withdrawal and runs `withdraw`, which tells the KVM. No
     /// answer of an earlier read goes out during it or after it. On macOS,
-    /// the applications that the reads switched on are switched off, on a
-    /// thread of their own.
+    /// the applications that the reads switched on are switched off. Each
+    /// answer of an application has a timeout of 0.4 s, so each one that
+    /// hangs holds this up for at most 0.8 s.
     pub fn withdraw(&self, withdraw: impl FnOnce()) {
         let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *count += 1;
