@@ -1,10 +1,11 @@
-# Debian 13 with an Xfce session on an X server on :99 on the host's display, and the Clipman
-# clipboard manager, as a Debian desktop install with Xfce has them.
+# Debian 13 with an Xfce session on an X server on :99 on the host's display, the Clipman
+# clipboard manager, and the AT-SPI accessibility bus, as a Debian desktop install with Xfce has them.
+# Without at-spi2-core, a recommended package, OS Services reads no screen elements.
 FROM debian:13
 COPY base.sh host-devices.sh /usr/local/sbin/
 RUN sh /usr/local/sbin/base.sh
 RUN apt-get update && apt-get install -y --no-install-recommends xserver-xorg-core xserver-xorg-input-libinput libgl1-mesa-dri x11-xserver-utils \
-        xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf xfce4-clipman thunar dbus-x11 && \
+        xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf xfce4-clipman thunar dbus-x11 at-spi2-core && \
     rm -rf /var/lib/apt/lists/*
 COPY xorg-desktop.service /etc/systemd/system/e2e-desktop.service
 COPY xfce-session.conf /etc/systemd/system/e2e-desktop.service.d/session.conf
