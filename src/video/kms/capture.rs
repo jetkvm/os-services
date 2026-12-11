@@ -23,7 +23,8 @@ extern "C" {
         gop: i32,
         failure: *mut i32,
     ) -> *mut c_void;
-    fn kms_vaapi_snapshot_dimensions(handle: *mut c_void, width: *mut i32, height: *mut i32) -> i32;
+    fn kms_vaapi_snapshot_dimensions(handle: *mut c_void, width: *mut i32, height: *mut i32)
+        -> i32;
     fn kms_vaapi_dimensions(handle: *mut c_void, width: *mut i32, height: *mut i32) -> i32;
     fn kms_vaapi_set_rate(handle: *mut c_void, framerate: i32, kbs: i32) -> i32;
     fn kms_vaapi_next(
