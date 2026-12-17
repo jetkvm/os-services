@@ -221,7 +221,7 @@ fn withdraw_video(
         Some(name) => eprintln!("video paused: display {name} is inactive; waiting for wake"),
         None => eprintln!("ipkvm-os-services: video stopped: {err}"),
     }
-    worker.stop_capture(config, asleep.is_some(), link)?;
+    worker.stop_capture(Some(config), asleep.is_some(), link)?;
     worker.register(Registration::VideoWithdrawn);
     // A fault recorded for this failure must not end the next registration.
     let _ = worker.take_fault();

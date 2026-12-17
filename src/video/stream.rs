@@ -41,7 +41,7 @@ pub fn stream_video(
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<(), Box<dyn Error>> {
-    let Some(config) = wait_for_video_enabled(config, worker, link)? else {
+    let Some(config) = wait_for_video_enabled(config, None, worker, link)? else {
         return Ok(());
     };
     let sets_mode = link.sets_display_mode();
@@ -250,10 +250,15 @@ impl VideoStream<'_, '_> {
                 self.source.keyframe_requested();
             }
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
-                // macOS and Windows own the capturer here. Release it before
-                // the worker acknowledges the stop, even if the display stays.
-                self.source.close();
-                let Some(config) = wait_for_video_enabled(config, self.worker, self.link)? else {
+                #[cfg(target_os = "macos")]
+                let pending = Some(self.source.pause());
+                #[cfg(not(target_os = "macos"))]
+                let pending = {
+                    self.source.close();
+                    None
+                };
+                let Some(config) = wait_for_video_enabled(config, pending, self.worker, self.link)?
+                else {
                     return Ok(false);
                 };
                 self.config = config;
@@ -315,16 +320,21 @@ impl VideoStream<'_, '_> {
 /// The worker drops the encoder and the Linux capture before it reports
 /// video disabled. The KVM can then remove the display or keep it connected
 /// between viewers. Pings and the other services continue while we wait.
-fn wait_for_video_enabled(
+pub(crate) fn wait_for_video_enabled(
     mut config: VideoConfig,
+    pending: Option<std::sync::mpsc::Receiver<bool>>,
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<VideoConfig>, Box<dyn Error>> {
+    let Some(stopped) = pending.map_or(Some(true), |stop| link.wait_for_capture_stop(worker, stop))
+    else {
+        return Ok(None);
+    };
     if !config.video_enabled {
         eprintln!("the KVM has video off; waiting for it to turn video on");
     }
     while !config.video_enabled {
-        worker.stop_capture(config, false, link)?;
+        worker.stop_capture(stopped.then_some(config), false, link)?;
         let next = link.serve_until(worker, |record| {
             Ok(match record {
                 Some(ControlRecord::Config(next)) => Some(next),

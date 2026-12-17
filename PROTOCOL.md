@@ -429,7 +429,7 @@ The KVM shows the target's display from one source at a time: hardware capture o
 |---|---|
 | Hardware capture | The KVM shows hardware capture. |
 | Switching to service video | The KVM stopped hardware capture, presented its display to the target, and waits for an enabled `video.status`. |
-| Service video | The KVM shows `video.frame` data. |
+| Service video | The KVM keeps the display connected and receives `video.frame` data while capture is enabled. |
 | Switching to hardware capture | The KVM removed its display from the target and restarts hardware capture. |
 
 #### Switch to service video
@@ -441,7 +441,7 @@ The KVM starts a switch when video registers and when the user turns on video, i
 - The sender set the `codec_flags` bit of the codec that the browser needs.
 - The switch limit allows the switch.
 
-The KVM stops hardware capture, presents the KVM display, and sends `video.config` with `enabled` 1. The switch completes at the first valid enabled `video.status`. If none arrives in 45 seconds, the KVM returns to hardware capture.
+The KVM stops hardware capture and presents the KVM display. To start capture, it sends `video.config` with `enabled` 1. The sender starts the stream with a valid enabled `video.status`. If none arrives in 45 seconds, the KVM returns to hardware capture.
 
 The switch limit protects the target from a loop of display hotplugs. It is three switches in two minutes. The KVM refuses a fourth switch in that time and blocks automatic switches. While switches are blocked, the KVM answers a registration with `enabled` 0. The block stays, also in later sessions, until the user turns video off and on in the KVM settings.
 
@@ -452,17 +452,22 @@ These events remove the current switch from the count, but do not remove the blo
 
 These events still count: a bus reset or a reconfiguration by the host, and a USB restart after the Faulted phase.
 
+#### Pause between viewers
+
+When no viewer or snapshot needs video, the KVM can send `video.config` with `enabled` 0, including in its first response to registration. The sender stops capture and encoding and sends a disabled `video.status`. The KVM can keep the display connected while the other services continue. It waits for the disabled status before it enables capture again. The sender starts a new stream even if the display did not change.
+
 #### Switch to hardware capture
 
 The KVM returns to hardware capture when:
 
-- it sent `video.config` with `enabled` 0, and it receives the disabled `video.status` or 15 seconds pass without it
+- it requested a switch to hardware capture and the sender has confirmed that video is disabled
+- 15 seconds pass without a disabled `video.status` after the KVM requests a stop
 - the sender sends a disabled `video.status` without a request
 - the KVM faults the video service
 - the session ends
 - a switch to service video gets no enabled status in 45 seconds
 
-The KVM removes its display from the target immediately after the disabled status. For this reason, the sender stops capture before it sends the disabled status.
+The KVM can remove its display as soon as it receives the disabled status. The sender must confirm that capture stopped before it sends that status. If it cannot confirm the stop, it withholds the status and the KVM uses the 15-second timeout.
 
 When capture or encoding cannot continue, the sender sends a disabled `video.status` and withdraws video. It registers video again when capture is possible again. When the selected display is connected but not active, the sender uses `error_code` 1, and registers video again only when that display is active. In both cases, the other services continue.
 

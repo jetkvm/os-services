@@ -35,7 +35,7 @@ extern "C" {
         uv_stride: usize,
     ) -> i32;
     fn guest_capture_release_frame(frame: *mut c_void);
-    fn guest_capture_stop(handle: *mut c_void);
+    fn guest_capture_stop(handle: *mut c_void) -> i32;
 }
 
 pub struct ScreenCapture {
@@ -63,6 +63,12 @@ impl ScreenCapture {
             return Err(io::Error::other(message(&error)));
         }
         Ok(Self { handle })
+    }
+
+    /// The native stop consumes the handle even if the wait times out.
+    pub fn stop(self) -> bool {
+        let capture = std::mem::ManuallyDrop::new(self);
+        unsafe { guest_capture_stop(capture.handle) != 0 }
     }
 
     /// The newest frame, waiting up to `timeout` for one.

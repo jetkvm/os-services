@@ -234,14 +234,18 @@ void guest_capture_release_frame(void *frame) {
 
 // Stops the stream and frees it. A stop that takes longer than the wait
 // keeps the capture alive until it finishes.
-void guest_capture_stop(void *handle) {
+int32_t guest_capture_stop(void *handle) {
     @autoreleasepool {
         GuestCapture *capture = CFBridgingRelease(handle);
         dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
-        [capture.stream stopCaptureWithCompletionHandler:^(NSError *__unused err) {
+        __block BOOL success = NO;
+        [capture.stream stopCaptureWithCompletionHandler:^(NSError *err) {
           (void)capture;
+          success = err == nil;
           dispatch_semaphore_signal(stopped);
         }];
-        dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, kWaitSeconds * NSEC_PER_SEC));
+        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, kWaitSeconds * NSEC_PER_SEC);
+        // Only read the callback's result after it signals.
+        return dispatch_semaphore_wait(stopped, deadline) == 0 && success;
     }
 }

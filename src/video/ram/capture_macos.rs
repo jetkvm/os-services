@@ -70,6 +70,18 @@ impl Source {
         self.last = None;
     }
 
+    /// ScreenCaptureKit can take seconds to stop. Let the session keep
+    /// serving the other services while the native completion is pending.
+    pub fn pause(&mut self) -> std::sync::mpsc::Receiver<bool> {
+        self.last = None;
+        let capture = self.capture.take();
+        let (done, stopped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(capture.is_none_or(ScreenCapture::stop));
+        });
+        stopped
+    }
+
     /// The encoder changed: copy into its layout from the next frame on.
     pub fn set_configured(&mut self, configured: &Configured) {
         self.layout = configured.layout;

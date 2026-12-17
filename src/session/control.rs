@@ -424,6 +424,32 @@ impl<'a> ControlLink<'a> {
         self.pass(worker, Duration::ZERO)
     }
 
+    /// Keep terminal and clipboard requests moving during a native stop.
+    /// Leave video records queued for the streaming loop. None ends the
+    /// session without acknowledging a stop that is still in progress.
+    pub fn wait_for_capture_stop(
+        &mut self,
+        worker: &Worker,
+        stopped: mpsc::Receiver<bool>,
+    ) -> Option<bool> {
+        while !self.shutdown_requested() && worker.failure().is_none() {
+            match stopped.recv_timeout(CONTROL_POLL) {
+                Ok(true) => return Some(true),
+                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    eprintln!("ScreenCaptureKit did not confirm the capture stopped");
+                    return Some(false);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(err) = self.serve(worker) {
+                        eprintln!("session ended while stopping capture: {err}");
+                        return None;
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// The next record for the streaming loop, kept records first. With
     /// none kept, a pass waits up to `wait` for the KVM's next record.
     pub fn next(
@@ -519,6 +545,93 @@ mod tests {
         crate::protocol::codec::service_reply(&ServiceReply::Clipboard(reply)).unwrap()
     }
 
+    fn test_link<'a>(
+        name: &str,
+        shutdown: &'a AtomicBool,
+    ) -> (mpsc::Sender<Input>, ControlLink<'a>) {
+        let (kvm, inputs) = mpsc::channel();
+        let reader = ControlReader {
+            inputs,
+            wakes: kvm.clone(),
+            wake_queued: Arc::default(),
+            stop: Arc::default(),
+            refused: Arc::default(),
+            thread: None,
+        };
+        let settings = SessionSettings::default();
+        let link = ControlLink::new(
+            reader,
+            &settings,
+            shutdown,
+            Default::default(),
+            approval(name),
+        );
+        (kvm, link)
+    }
+
+    /// Simulate a slow native stop. The clipboard must work before the stop
+    /// completes, and an early resume must wait for it. A failed stop never
+    /// authorizes the KVM to remove the display.
+    #[test]
+    fn capture_stop_serves_the_link_and_only_confirms_success() {
+        use crate::protocol::{
+            DisplayLayout, VideoCodec, VideoConfig, VIDEO_SERVICE, VIDEO_STATUS,
+        };
+        use crate::video::stream::wait_for_video_enabled;
+
+        let (written, wire) = mpsc::channel();
+        let worker = Worker::spawn(Recorder {
+            written,
+            cancelled: Arc::default(),
+        });
+        let shutdown = AtomicBool::new(false);
+        let (kvm, mut link) = test_link("pause", &shutdown);
+        let off = VideoConfig {
+            video_enabled: false,
+            layout: DisplayLayout::Mirror,
+            codec: VideoCodec::H264,
+            width: 1920,
+            height: 1080,
+            target_kbps: 0,
+            maximum_fps: 0,
+        };
+        let on = VideoConfig {
+            video_enabled: true,
+            ..off
+        };
+        let status = |msg: &Message| (msg.service, msg.kind) == (VIDEO_SERVICE, VIDEO_STATUS);
+        for success in [false, true] {
+            let (done, pending) = mpsc::channel();
+            thread::scope(|scope| {
+                let session = scope.spawn(|| {
+                    wait_for_video_enabled(off, Some(pending), &worker, &mut link).unwrap()
+                });
+                kvm.send(Input::Record(Ok(ControlRecord::Config(on))))
+                    .unwrap();
+                kvm.send(Input::Record(Ok(ControlRecord::ClipboardGet {
+                    request_id: 1,
+                })))
+                .unwrap();
+                loop {
+                    let msg = wire.recv_timeout(Duration::from_secs(5)).unwrap();
+                    assert!(!status(&msg));
+                    if msg == unsupported(1) {
+                        break;
+                    }
+                }
+                done.send(success).unwrap();
+                drop(done);
+                assert_eq!(session.join().unwrap(), Some(on));
+                let statuses: Vec<_> = wire
+                    .try_iter()
+                    .filter(status)
+                    .map(|msg| msg.payload[0])
+                    .collect();
+                assert_eq!(statuses, vec![0u8; usize::from(success)]);
+            });
+        }
+    }
+
     /// The time from each request reaching the link to its reply leaving on
     /// the wire, for requests sent one after another while the session waits
     /// for a video.config that does not come, as it does while the KVM keeps
@@ -529,24 +642,8 @@ mod tests {
             written,
             cancelled: Arc::default(),
         });
-        let (kvm, inputs) = mpsc::channel();
-        let reader = ControlReader {
-            inputs,
-            wakes: kvm.clone(),
-            wake_queued: Arc::default(),
-            stop: Arc::default(),
-            refused: Arc::default(),
-            thread: None,
-        };
         let shutdown = AtomicBool::new(false);
-        let settings = SessionSettings::default();
-        let mut link = ControlLink::new(
-            reader,
-            &settings,
-            &shutdown,
-            Default::default(),
-            approval("round-trips"),
-        );
+        let (kvm, mut link) = test_link("round-trips", &shutdown);
         let receive = || wire.recv_timeout(Duration::from_secs(5)).expect("a write");
         thread::scope(|scope| {
             let session = scope.spawn(|| {
