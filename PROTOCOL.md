@@ -467,7 +467,9 @@ The KVM returns to hardware capture when:
 - the session ends
 - a switch to service video gets no enabled status in 45 seconds
 
-For a stop requested by the KVM, the sender confirms that capture stopped before it sends the disabled status. The KVM can then remove its display. If a stop takes longer than 15 seconds, the KVM can switch to HDMI while the sender waits for completion. An unsuccessful stop gets no acknowledgment. If the USB session ends during a requested stop, the sender still waits for the completion before it confirms a stop or opens a stream in a new session. During the wait it keeps only the newest video configuration. A new stream starts with a keyframe.
+For a stop requested by the KVM, the sender confirms that capture stopped before it sends the disabled status. The KVM can then remove its display. If a stop takes longer than 15 seconds, the KVM can switch to HDMI while the sender waits for completion. An unsuccessful stop gets no acknowledgment, even after a USB reconnect. When the sender opens a new capture, the next stop applies to that capture.
+
+If the USB session ends during a requested stop, the sender still waits for the completion before it confirms a stop or opens a stream in a new session. During the wait it keeps only the newest video configuration. A new stream starts with a keyframe.
 
 A capture or encoder fault is a separate case. The sender reports video disabled and withdraws video. This reports loss of the stream. On macOS, the bounded wait for native cleanup can expire before that cleanup finishes. It registers video again when capture is possible again. When the selected display is connected but not active, the sender uses `error_code` 1, and registers video again only when that display is active. In both cases, the other services continue.
 

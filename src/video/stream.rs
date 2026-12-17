@@ -55,6 +55,7 @@ pub fn stream_video(
     let configured = worker.configure(request(selector, width, height, config), link)?;
     log_startup(startup, "encoder_ready");
     let source = Source::open(display, &configured)?;
+    link.capture_stop.failed = false;
     log_startup(startup, "capturer_ready");
     eprintln!(
         "usb={device} display={width}x{height} encoder={encoder_label} bitrate={}kbit/s native_fps={FPS}",
@@ -225,6 +226,7 @@ impl VideoStream<'_, '_> {
         self.source.close();
         let bitrate = self.configure_encoder()?;
         self.source.reopen(display)?;
+        self.link.capture_stop.failed = false;
         eprintln!(
             "capture display reconfigured: {}x{} bitrate={bitrate}kbit/s",
             self.width, self.height
@@ -252,7 +254,7 @@ impl VideoStream<'_, '_> {
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
                 #[cfg(target_os = "macos")]
                 {
-                    *self.link.capture_stop = Some(self.source.pause());
+                    self.link.capture_stop.pending = Some(self.source.pause());
                 }
                 #[cfg(not(target_os = "macos"))]
                 self.source.close();
@@ -323,7 +325,7 @@ pub(crate) fn wait_for_video_enabled(
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<VideoConfig>, Box<dyn Error>> {
-    let confirmed = if link.capture_stop.is_some() {
+    let confirmed = if link.capture_stop.pending.is_some() {
         // Clear the encoder, cached picture and pending snapshots before
         // serving requests during the native stop. Only the status waits.
         worker.stop_capture(None, false, link)?;
@@ -340,7 +342,7 @@ pub(crate) fn wait_for_video_enabled(
         }
         stopped
     } else {
-        true
+        !link.capture_stop.failed
     };
     if !config.video_enabled {
         eprintln!("the KVM has video off; waiting for it to turn video on");

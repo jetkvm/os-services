@@ -156,7 +156,13 @@ impl Drop for ControlReader {
 
 /// The native stop completion can outlive a USB session. The next link
 /// waits for it without inheriting any commands from the previous KVM.
-pub type CaptureStop = Option<mpsc::Receiver<bool>>;
+#[derive(Default)]
+pub struct CaptureStop {
+    pub pending: Option<mpsc::Receiver<bool>>,
+    /// A failed stop cannot be acknowledged on a subsequent connection.
+    /// Opening a fresh capture starts a new lifecycle.
+    pub failed: bool,
+}
 
 /// The records the reader hands the streaming thread, and what the link
 /// serves from them itself: the session policy, the clipboard and the
@@ -393,8 +399,8 @@ impl<'a> ControlLink<'a> {
             }
             // Capture can take longer to stop than the KVM waits for it.
             // A fresh stream starts with a keyframe and the latest settings.
-            ControlRecord::KeyframeRequest if self.capture_stop.is_some() => {}
-            ControlRecord::Config(_) if self.capture_stop.is_some() => {
+            ControlRecord::KeyframeRequest if self.capture_stop.pending.is_some() => {}
+            ControlRecord::Config(_) if self.capture_stop.pending.is_some() => {
                 self.deferred.clear();
                 self.deferred.push_back(record);
             }
@@ -444,7 +450,12 @@ impl<'a> ControlLink<'a> {
     /// On disconnect the next link inherits the pending completion.
     pub fn wait_for_capture_stop(&mut self, worker: &Worker) -> Option<bool> {
         while !self.shutdown_requested() && worker.failure().is_none() {
-            match self.capture_stop.as_ref()?.recv_timeout(CONTROL_POLL) {
+            match self
+                .capture_stop
+                .pending
+                .as_ref()?
+                .recv_timeout(CONTROL_POLL)
+            {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Err(err) = self.serve(worker) {
                         eprintln!("session ended while stopping capture: {err}");
@@ -452,8 +463,9 @@ impl<'a> ControlLink<'a> {
                     }
                 }
                 result => {
-                    *self.capture_stop = None;
                     let stopped = result.unwrap_or(false);
+                    self.capture_stop.pending = None;
+                    self.capture_stop.failed = !stopped;
                     if !stopped {
                         eprintln!("ScreenCaptureKit did not confirm the capture stopped");
                     }
@@ -667,7 +679,10 @@ mod tests {
             ),
         ] {
             let (done, pending) = mpsc::channel();
-            let mut stop = Some(pending);
+            let mut stop = CaptureStop {
+                pending: Some(pending),
+                failed: false,
+            };
             disconnect_while_stopping(&worker, &shutdown, &mut stop);
             let (kvm, mut link) = test_link("pause", &shutdown, &mut stop);
             thread::scope(|scope| {
@@ -698,6 +713,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn failed_stop_is_not_acknowledged_on_a_new_connection() {
+        use crate::protocol::{VIDEO_SERVICE, VIDEO_STATUS};
+        use crate::video::stream::wait_for_video_enabled;
+
+        let (written, wire) = mpsc::channel();
+        let worker = Worker::spawn(Recorder {
+            written,
+            cancelled: Arc::default(),
+        });
+        let shutdown = AtomicBool::new(false);
+        let (done, pending) = mpsc::channel();
+        let mut stop = CaptureStop {
+            pending: Some(pending),
+            failed: false,
+        };
+        {
+            let (_, mut link) = test_link("failure", &shutdown, &mut stop);
+            done.send(false).unwrap();
+            assert_eq!(link.wait_for_capture_stop(&worker), Some(false));
+        }
+        let (kvm, mut link) = test_link("after-failure", &shutdown, &mut stop);
+        let off = paused_config();
+        let on = VideoConfig {
+            video_enabled: true,
+            ..off
+        };
+        kvm.send(Input::Record(Ok(ControlRecord::Config(on))))
+            .unwrap();
+        assert_eq!(
+            wait_for_video_enabled(off, &worker, &mut link).unwrap(),
+            Some(on)
+        );
+        assert!(!wire
+            .try_iter()
+            .any(|msg| (msg.service, msg.kind) == (VIDEO_SERVICE, VIDEO_STATUS)));
+    }
+
     /// The time from each request reaching the link to its reply leaving on
     /// the wire, for requests sent one after another while the session waits
     /// for a video.config that does not come, as it does while the KVM keeps
@@ -709,7 +762,7 @@ mod tests {
             cancelled: Arc::default(),
         });
         let shutdown = AtomicBool::new(false);
-        let mut stop = None;
+        let mut stop = CaptureStop::default();
         let (kvm, mut link) = test_link("round-trips", &shutdown, &mut stop);
         let receive = || wire.recv_timeout(Duration::from_secs(5)).expect("a write");
         thread::scope(|scope| {
@@ -797,7 +850,7 @@ mod tests {
         };
         let shutdown = AtomicBool::new(false);
         let settings = SessionSettings::default();
-        let mut stop = None;
+        let mut stop = CaptureStop::default();
         let mut link = ControlLink::new(
             reader,
             &settings,
@@ -867,7 +920,7 @@ mod tests {
                 thread: None,
             };
             let approval = Approval::of(store.clone(), approved);
-            let mut stop = None;
+            let mut stop = CaptureStop::default();
             let mut link = ControlLink::new(
                 reader,
                 &settings,
@@ -993,7 +1046,7 @@ mod tests {
         let settings = SessionSettings::default();
         // The first read of the list comes after the pass has started.
         let approval = Approval::read_every(READ_INTERVAL, store, fingerprint);
-        let mut stop = None;
+        let mut stop = CaptureStop::default();
         let mut link = ControlLink::new(
             reader,
             &settings,
