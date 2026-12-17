@@ -189,7 +189,7 @@ impl VideoStream<'_, '_> {
             if !self.handle(record)? {
                 return Ok(());
             }
-            if self.source.needs_new_capturer() && !self.renew_capturer()? {
+            if !self.reconfigure && self.source.needs_new_capturer() && !self.renew_capturer()? {
                 return Ok(());
             }
         }
@@ -250,12 +250,15 @@ impl VideoStream<'_, '_> {
                 self.source.keyframe_requested();
             }
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
+                // macOS and Windows own the capturer here. Release it before
+                // the worker acknowledges the stop, even if the display stays.
+                self.source.close();
                 let Some(config) = wait_for_video_enabled(config, self.worker, self.link)? else {
                     return Ok(false);
                 };
                 self.config = config;
-                // The KVM re-plugs the display when video is enabled again;
-                // the next pass places it once its mode settles.
+                // The display may have changed while capture was off.
+                // Reopen it on the next pass, after its mode settles.
                 self.reconfigure = true;
                 self.mode_due = mode_window(self.sets_mode);
                 self.presented = true;
@@ -309,10 +312,9 @@ impl VideoStream<'_, '_> {
     }
 }
 
-/// Holds while the KVM has video disabled. The worker drops the encoder,
-/// and with it any capture, before it acknowledges: the KVM removes the
-/// display right after, and no capture may hold the scanout while the
-/// desktop loses its monitor. Pings and the other services go on meanwhile.
+/// The worker drops the encoder and the Linux capture before it reports
+/// video disabled. The KVM can then remove the display or keep it connected
+/// between viewers. Pings and the other services continue while we wait.
 fn wait_for_video_enabled(
     mut config: VideoConfig,
     worker: &Worker,
