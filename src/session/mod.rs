@@ -15,7 +15,7 @@ use crate::protocol::{self, ControlRecord, Registration, VideoConfig};
 use crate::services::{file_transfer, update};
 use crate::supervisor::update::{Installation, Staged};
 use crate::video::{self, display, stream, CaptureFailure};
-use control::{ControlLink, ControlReader};
+use control::{CaptureStop, ControlLink, ControlReader};
 use std::{
     error::Error,
     sync::atomic::AtomicBool,
@@ -51,6 +51,7 @@ impl<'a> Session<'a> {
     fn open(
         shutdown: &'a AtomicBool,
         installation: Option<&Installation>,
+        capture_stop: &'a mut CaptureStop,
     ) -> Result<(Self, String), Box<dyn Error>> {
         let store = PinStore::for_user()?;
         let negotiated = protocol::find_and_negotiate(&store.load()?)?;
@@ -67,7 +68,7 @@ impl<'a> Session<'a> {
             replier.reply(protocol::ServiceReply::Update(reply))
         });
         let reader = ControlReader::spawn(negotiated.rx, files, updates);
-        let link = ControlLink::new(reader, &settings, shutdown, staged, approval);
+        let link = ControlLink::new(reader, &settings, shutdown, staged, approval, capture_stop);
         Ok((Self { worker, link }, negotiated.device))
     }
 }
@@ -97,11 +98,12 @@ type PausedDisplay = (Option<String>, String);
 pub fn run(
     shutdown: &AtomicBool,
     installation: Option<&Installation>,
+    capture_stop: &mut CaptureStop,
 ) -> Result<Option<Staged>, Box<dyn Error>> {
     #[cfg(windows)]
     raise_thread_priority()?;
     let startup = Instant::now();
-    let (mut session, device) = Session::open(shutdown, installation)?;
+    let (mut session, device) = Session::open(shutdown, installation, capture_stop)?;
     let Session { worker, link } = &mut session;
     log_startup(&startup, "usb_ready");
     register_services(worker, link, installation);

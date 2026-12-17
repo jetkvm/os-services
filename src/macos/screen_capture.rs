@@ -70,8 +70,7 @@ impl ScreenCapture {
         Ok(Self { handle })
     }
 
-    /// Consume the handle once. The receiver can go away before the
-    /// completion runs if the user ends the session.
+    /// Consume the handle once. The stop may complete in a later USB session.
     pub fn stop(mut self) -> mpsc::Receiver<bool> {
         self.begin_stop()
     }

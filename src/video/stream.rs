@@ -41,7 +41,7 @@ pub fn stream_video(
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<(), Box<dyn Error>> {
-    let Some(config) = wait_for_video_enabled(config, None, worker, link)? else {
+    let Some(config) = wait_for_video_enabled(config, worker, link)? else {
         return Ok(());
     };
     let sets_mode = link.sets_display_mode();
@@ -251,14 +251,12 @@ impl VideoStream<'_, '_> {
             }
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
                 #[cfg(target_os = "macos")]
-                let pending = Some(self.source.pause());
+                {
+                    *self.link.capture_stop = Some(self.source.pause());
+                }
                 #[cfg(not(target_os = "macos"))]
-                let pending = {
-                    self.source.close();
-                    None
-                };
-                let Some(config) = wait_for_video_enabled(config, pending, self.worker, self.link)?
-                else {
+                self.source.close();
+                let Some(config) = wait_for_video_enabled(config, self.worker, self.link)? else {
                     return Ok(false);
                 };
                 self.config = config;
@@ -322,17 +320,24 @@ impl VideoStream<'_, '_> {
 /// between viewers. Pings and the other services continue while we wait.
 pub(crate) fn wait_for_video_enabled(
     mut config: VideoConfig,
-    pending: Option<std::sync::mpsc::Receiver<bool>>,
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<VideoConfig>, Box<dyn Error>> {
-    let confirmed = if let Some(stop) = pending {
+    let confirmed = if link.capture_stop.is_some() {
         // Clear the encoder, cached picture and pending snapshots before
         // serving requests during the native stop. Only the status waits.
         worker.stop_capture(None, false, link)?;
-        let Some(stopped) = link.wait_for_capture_stop(worker, stop) else {
+        let Some(stopped) = link.wait_for_capture_stop(worker) else {
             return Ok(None);
         };
+        if let Some(next) = link.config_after_stop() {
+            // A reconnect may already have sent a newer configuration.
+            // Report the requested stop before resuming the stream.
+            if stopped && !config.video_enabled && next.video_enabled {
+                worker.stop_capture(Some(config), false, link)?;
+            }
+            config = next;
+        }
         stopped
     } else {
         true

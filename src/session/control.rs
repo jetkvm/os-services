@@ -4,7 +4,9 @@
 
 use super::{worker::Worker, CONTROL_POLL};
 use crate::approval::Approval;
-use crate::protocol::{ControlRecord, NotApproved, ServiceReply, SessionSettings, UsbRx};
+use crate::protocol::{
+    ControlRecord, NotApproved, ServiceReply, SessionSettings, UsbRx, VideoConfig,
+};
 use crate::services::{accessibility, clipboard, file_transfer, terminal, update};
 use crate::supervisor::update::Staged;
 use crate::video::display;
@@ -152,12 +154,17 @@ impl Drop for ControlReader {
     }
 }
 
+/// The native stop completion can outlive a USB session. The next link
+/// waits for it without inheriting any commands from the previous KVM.
+pub type CaptureStop = Option<mpsc::Receiver<bool>>;
+
 /// The records the reader hands the streaming thread, and what the link
 /// serves from them itself: the session policy, the clipboard and the
 /// shells. A record for the streaming loop that arrives while the loop waits
 /// on something else (a display being placed, an encoder opening) is kept
-/// for it, in order.
+/// for it, in order. While capture stops, only the last config matters.
 pub struct ControlLink<'a> {
+    pub capture_stop: &'a mut CaptureStop,
     reader: ControlReader,
     terminals: terminal::Terminals,
     files_allowed: bool,
@@ -193,6 +200,7 @@ impl<'a> ControlLink<'a> {
         shutdown: &'a AtomicBool,
         staged: update::StagedUpdate,
         approval: Approval,
+        capture_stop: &'a mut CaptureStop,
     ) -> Self {
         let wake = reader.shell_wake();
         Self {
@@ -202,6 +210,7 @@ impl<'a> ControlLink<'a> {
             capture_display: capture_display(settings),
             sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
             video_snapshot: settings.video_snapshot,
+            capture_stop,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
             clipboard_primary: settings.clipboard_primary,
@@ -382,6 +391,13 @@ impl<'a> ControlLink<'a> {
                 let picked = self.capture_display.clone();
                 accessibility::get(request, picked, self.accessibility_enabled, reply);
             }
+            // Capture can take longer to stop than the KVM waits for it.
+            // A fresh stream starts with a keyframe and the latest settings.
+            ControlRecord::KeyframeRequest if self.capture_stop.is_some() => {}
+            ControlRecord::Config(_) if self.capture_stop.is_some() => {
+                self.deferred.clear();
+                self.deferred.push_back(record);
+            }
             record => match clipboard::answer(&record, self.clipboard_enabled) {
                 Some(reply) => worker.reply(ServiceReply::Clipboard(reply)),
                 None => self.deferred.push_back(record),
@@ -425,29 +441,39 @@ impl<'a> ControlLink<'a> {
     }
 
     /// Keep terminal and clipboard requests moving during a native stop.
-    /// Leave video records queued for the streaming loop. None ends the
-    /// session without acknowledging a stop that is still in progress.
-    pub fn wait_for_capture_stop(
-        &mut self,
-        worker: &Worker,
-        stopped: mpsc::Receiver<bool>,
-    ) -> Option<bool> {
+    /// On disconnect the next link inherits the pending completion.
+    pub fn wait_for_capture_stop(&mut self, worker: &Worker) -> Option<bool> {
         while !self.shutdown_requested() && worker.failure().is_none() {
-            match stopped.recv_timeout(CONTROL_POLL) {
-                Ok(true) => return Some(true),
-                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    eprintln!("ScreenCaptureKit did not confirm the capture stopped");
-                    return Some(false);
-                }
+            match self.capture_stop.as_ref()?.recv_timeout(CONTROL_POLL) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Err(err) = self.serve(worker) {
                         eprintln!("session ended while stopping capture: {err}");
                         return None;
                     }
                 }
+                result => {
+                    *self.capture_stop = None;
+                    let stopped = result.unwrap_or(false);
+                    if !stopped {
+                        eprintln!("ScreenCaptureKit did not confirm the capture stopped");
+                    }
+                    return Some(stopped);
+                }
             }
         }
         None
+    }
+
+    /// The reader may already have queued several video records in the
+    /// pass that delivered the stop. Only the newest settings still apply.
+    pub fn config_after_stop(&mut self) -> Option<VideoConfig> {
+        self.deferred
+            .drain(..)
+            .rev()
+            .find_map(|record| match record {
+                ControlRecord::Config(config) => Some(config),
+                _ => None,
+            })
     }
 
     /// The next record for the streaming loop, kept records first. With
@@ -548,6 +574,7 @@ mod tests {
     fn test_link<'a>(
         name: &str,
         shutdown: &'a AtomicBool,
+        capture_stop: &'a mut CaptureStop,
     ) -> (mpsc::Sender<Input>, ControlLink<'a>) {
         let (kvm, inputs) = mpsc::channel();
         let reader = ControlReader {
@@ -565,8 +592,47 @@ mod tests {
             shutdown,
             Default::default(),
             approval(name),
+            capture_stop,
         );
         (kvm, link)
+    }
+
+    fn paused_config() -> VideoConfig {
+        use crate::protocol::{DisplayLayout, VideoCodec};
+        VideoConfig {
+            video_enabled: false,
+            layout: DisplayLayout::Mirror,
+            codec: VideoCodec::H264,
+            width: 1920,
+            height: 1080,
+            target_kbps: 0,
+            maximum_fps: 0,
+        }
+    }
+
+    fn disconnect_while_stopping(worker: &Worker, shutdown: &AtomicBool, stop: &mut CaptureStop) {
+        let (old, mut link) = test_link("disconnect", shutdown, stop);
+        old.send(Input::Record(Err("USB disconnected".into())))
+            .unwrap();
+        let result =
+            crate::video::stream::wait_for_video_enabled(paused_config(), worker, &mut link);
+        assert_eq!(result.unwrap(), None);
+    }
+
+    // The clipboard reply tells the test the whole preceding burst of
+    // video commands reached the link before the native stop completed.
+    fn queue_video_and_clipboard(kvm: &mpsc::Sender<Input>, on: VideoConfig) {
+        for target_kbps in (0..256).rev() {
+            let config = VideoConfig { target_kbps, ..on };
+            kvm.send(Input::Record(Ok(ControlRecord::Config(config))))
+                .unwrap();
+            kvm.send(Input::Record(Ok(ControlRecord::KeyframeRequest)))
+                .unwrap();
+        }
+        kvm.send(Input::Record(Ok(ControlRecord::ClipboardGet {
+            request_id: 1,
+        })))
+        .unwrap();
     }
 
     /// Simulate a slow native stop. The clipboard must work before the stop
@@ -574,9 +640,7 @@ mod tests {
     /// authorizes the KVM to remove the display.
     #[test]
     fn capture_stop_serves_the_link_and_only_confirms_success() {
-        use crate::protocol::{
-            DisplayLayout, VideoCodec, VideoConfig, VIDEO_SERVICE, VIDEO_STATUS,
-        };
+        use crate::protocol::{VIDEO_SERVICE, VIDEO_STATUS};
         use crate::video::stream::wait_for_video_enabled;
 
         let (written, wire) = mpsc::channel();
@@ -585,33 +649,31 @@ mod tests {
             cancelled: Arc::default(),
         });
         let shutdown = AtomicBool::new(false);
-        let (kvm, mut link) = test_link("pause", &shutdown);
-        let off = VideoConfig {
-            video_enabled: false,
-            layout: DisplayLayout::Mirror,
-            codec: VideoCodec::H264,
-            width: 1920,
-            height: 1080,
-            target_kbps: 0,
-            maximum_fps: 0,
-        };
+        let off = paused_config();
         let on = VideoConfig {
             video_enabled: true,
             ..off
         };
         let status = |msg: &Message| (msg.service, msg.kind) == (VIDEO_SERVICE, VIDEO_STATUS);
-        for success in [false, true] {
+        for (initial, success) in [
+            (off, false),
+            (off, true),
+            (
+                VideoConfig {
+                    target_kbps: 7000,
+                    ..on
+                },
+                true,
+            ),
+        ] {
             let (done, pending) = mpsc::channel();
+            let mut stop = Some(pending);
+            disconnect_while_stopping(&worker, &shutdown, &mut stop);
+            let (kvm, mut link) = test_link("pause", &shutdown, &mut stop);
             thread::scope(|scope| {
-                let session = scope.spawn(|| {
-                    wait_for_video_enabled(off, Some(pending), &worker, &mut link).unwrap()
-                });
-                kvm.send(Input::Record(Ok(ControlRecord::Config(on))))
-                    .unwrap();
-                kvm.send(Input::Record(Ok(ControlRecord::ClipboardGet {
-                    request_id: 1,
-                })))
-                .unwrap();
+                let session =
+                    scope.spawn(|| wait_for_video_enabled(initial, &worker, &mut link).unwrap());
+                queue_video_and_clipboard(&kvm, on);
                 loop {
                     let msg = wire.recv_timeout(Duration::from_secs(5)).unwrap();
                     assert!(!status(&msg));
@@ -627,8 +689,12 @@ mod tests {
                     .filter(status)
                     .map(|msg| msg.payload[0])
                     .collect();
-                assert_eq!(statuses, vec![0u8; usize::from(success)]);
+                assert_eq!(
+                    statuses,
+                    vec![0u8; usize::from(success && !initial.video_enabled)]
+                );
             });
+            assert!(link.deferred.is_empty());
         }
     }
 
@@ -643,7 +709,8 @@ mod tests {
             cancelled: Arc::default(),
         });
         let shutdown = AtomicBool::new(false);
-        let (kvm, mut link) = test_link("round-trips", &shutdown);
+        let mut stop = None;
+        let (kvm, mut link) = test_link("round-trips", &shutdown, &mut stop);
         let receive = || wire.recv_timeout(Duration::from_secs(5)).expect("a write");
         thread::scope(|scope| {
             let session = scope.spawn(|| {
@@ -730,12 +797,14 @@ mod tests {
         };
         let shutdown = AtomicBool::new(false);
         let settings = SessionSettings::default();
+        let mut stop = None;
         let mut link = ControlLink::new(
             reader,
             &settings,
             &shutdown,
             Default::default(),
             approval("output"),
+            &mut stop,
         );
         let print = link.terminals.printing(7);
         let print_and_wait = |data: &[u8]| {
@@ -798,8 +867,15 @@ mod tests {
                 thread: None,
             };
             let approval = Approval::of(store.clone(), approved);
-            let mut link =
-                ControlLink::new(reader, &settings, &shutdown, Default::default(), approval);
+            let mut stop = None;
+            let mut link = ControlLink::new(
+                reader,
+                &settings,
+                &shutdown,
+                Default::default(),
+                approval,
+                &mut stop,
+            );
             let deadline = Instant::now() + Duration::from_millis(1500);
             let ended = link
                 .serve_until(&worker, |_| {
@@ -917,7 +993,15 @@ mod tests {
         let settings = SessionSettings::default();
         // The first read of the list comes after the pass has started.
         let approval = Approval::read_every(READ_INTERVAL, store, fingerprint);
-        let mut link = ControlLink::new(reader, &settings, &shutdown, Default::default(), approval);
+        let mut stop = None;
+        let mut link = ControlLink::new(
+            reader,
+            &settings,
+            &shutdown,
+            Default::default(),
+            approval,
+            &mut stop,
+        );
         let served = link.serve(&worker);
         assert!(served.is_err_and(|err| err.is::<NotApproved>()));
     }
