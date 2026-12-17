@@ -74,12 +74,7 @@ impl Source {
     /// serving the other services while the native completion is pending.
     pub fn pause(&mut self) -> std::sync::mpsc::Receiver<bool> {
         self.last = None;
-        let capture = self.capture.take();
-        let (done, stopped) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = done.send(capture.is_none_or(ScreenCapture::stop));
-        });
-        stopped
+        self.capture.take().expect("capture is open").stop()
     }
 
     /// The encoder changed: copy into its layout from the next frame on.

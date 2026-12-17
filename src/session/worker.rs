@@ -571,8 +571,8 @@ impl Worker {
         )
     }
 
-    /// Stop the encoder even if the platform did not confirm the capture
-    /// stopped. In that case omit the status and let the KVM time out.
+    /// Stop the encoder and discard snapshots. With no config, defer the
+    /// disabled status until the platform confirms the capture stopped.
     pub fn stop_capture(
         &self,
         config: Option<VideoConfig>,

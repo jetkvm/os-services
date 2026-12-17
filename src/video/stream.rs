@@ -326,15 +326,24 @@ pub(crate) fn wait_for_video_enabled(
     worker: &Worker,
     link: &mut ControlLink,
 ) -> Result<Option<VideoConfig>, Box<dyn Error>> {
-    let Some(stopped) = pending.map_or(Some(true), |stop| link.wait_for_capture_stop(worker, stop))
-    else {
-        return Ok(None);
+    let confirmed = if let Some(stop) = pending {
+        // Clear the encoder, cached picture and pending snapshots before
+        // serving requests during the native stop. Only the status waits.
+        worker.stop_capture(None, false, link)?;
+        let Some(stopped) = link.wait_for_capture_stop(worker, stop) else {
+            return Ok(None);
+        };
+        stopped
+    } else {
+        true
     };
     if !config.video_enabled {
         eprintln!("the KVM has video off; waiting for it to turn video on");
     }
     while !config.video_enabled {
-        worker.stop_capture(stopped.then_some(config), false, link)?;
+        if confirmed {
+            worker.stop_capture(Some(config), false, link)?;
+        }
         let next = link.serve_until(worker, |record| {
             Ok(match record {
                 Some(ControlRecord::Config(next)) => Some(next),

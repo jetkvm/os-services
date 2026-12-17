@@ -467,9 +467,9 @@ The KVM returns to hardware capture when:
 - the session ends
 - a switch to service video gets no enabled status in 45 seconds
 
-The KVM can remove its display as soon as it receives the disabled status. The sender must confirm that capture stopped before it sends that status. If it cannot confirm the stop, it withholds the status and the KVM uses the 15-second timeout.
+For a stop requested by the KVM, the sender confirms that capture stopped before it sends the disabled status. The KVM can then remove its display. If a stop takes longer than 15 seconds, the KVM can switch to HDMI while the sender waits for completion. An unsuccessful stop gets no acknowledgment.
 
-When capture or encoding cannot continue, the sender sends a disabled `video.status` and withdraws video. It registers video again when capture is possible again. When the selected display is connected but not active, the sender uses `error_code` 1, and registers video again only when that display is active. In both cases, the other services continue.
+A capture or encoder fault is a separate case. The sender reports video disabled and withdraws video. This reports loss of the stream. On macOS, the bounded wait for native cleanup can expire before that cleanup finishes. It registers video again when capture is possible again. When the selected display is connected but not active, the sender uses `error_code` 1, and registers video again only when that display is active. In both cases, the other services continue.
 
 When the KVM faults the video service, it removes the video registration, sends `video.config` with `enabled` 0, and returns to hardware capture. The session, the other services and the KVM settings do not change. A new `video.capabilities` removes the fault.
 
