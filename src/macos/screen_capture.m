@@ -241,7 +241,9 @@ int32_t guest_capture_stop(void *handle) {
         __block BOOL success = NO;
         [capture.stream stopCaptureWithCompletionHandler:^(NSError *err) {
           (void)capture;
-          success = err == nil;
+          // The display can disappear before our request reaches the stream.
+          success = err == nil || ([err.domain isEqualToString:SCStreamErrorDomain] &&
+                                   err.code == SCStreamErrorAttemptToStopStreamState);
           dispatch_semaphore_signal(stopped);
         }];
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, kWaitSeconds * NSEC_PER_SEC);
