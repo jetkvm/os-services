@@ -40,11 +40,14 @@ static int set(void *options, const char *key, const char *value) {
 
 // The options of each vendor's encoder: rate control that follows the
 // content, no frame held back for lookahead or pipelining, and an IDR for a
-// frame of picture type I.
-static int set_vendor_options(AVCodecContext *c, const char *name) {
+// frame of picture type I. low_power is for Quick Sync (see
+// ipkvm_encoder_open).
+static int set_vendor_options(AVCodecContext *c, const char *name, int low_power) {
   void *options = c->priv_data;
   if (named(name, "nvenc"))
-    return set(options, "delay", "0") < 0 || set(options, "rc", "vbr") < 0 ||
+    return set(options, "delay", "0") < 0 || set(options, "zerolatency", "1") < 0 ||
+                   set(options, "preset", "p1") < 0 || set(options, "tune", "ull") < 0 ||
+                   set(options, "rc", "vbr") < 0 ||
                    set(options, "forced-idr", "1") < 0
                ? -1
                : 0;
@@ -55,7 +58,11 @@ static int set_vendor_options(AVCodecContext *c, const char *name) {
                : 0;
   if (named(name, "qsv")) {
     c->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL;
-    return set(options, "async_depth", "1") < 0 || set(options, "forced_idr", "1") < 0 ? -1 : 0;
+    return set(options, "async_depth", "1") < 0 || set(options, "preset", "veryfast") < 0 ||
+                   set(options, "low_power", low_power ? "1" : "0") < 0 ||
+                   set(options, "forced_idr", "1") < 0
+               ? -1
+               : 0;
   }
   if (named(name, "videotoolbox"))
     return set(options, "realtime", "1") < 0 || set(options, "prio_speed", "1") < 0 ||
@@ -118,11 +125,8 @@ void ipkvm_encoder_close(ipkvm_encoder *e) {
   av_free(e);
 }
 
-// Opens the encoder `name` for width x height NV12 frames and writes the NV12
-// layout that encode reads. Returns NULL when the encoder does not open.
-ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int fps, int kbps,
-                                  int *y_stride, int *uv_offset, int *uv_stride) {
-  av_log_set_level(AV_LOG_ERROR);
+static ipkvm_encoder *open_encoder(const char *name, int width, int height, int fps, int kbps,
+                                   int low_power) {
   const AVCodec *codec = avcodec_find_encoder_by_name(name);
   ipkvm_encoder *e = av_mallocz(sizeof *e);
   if (!codec || !e || width % 2 || height % 2)
@@ -157,7 +161,7 @@ ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int f
   c->color_primaries = AVCOL_PRI_SMPTE170M;
   c->color_trc = AVCOL_TRC_SMPTE170M;
   c->profile = named(name, "h264") ? AV_PROFILE_H264_HIGH : AV_PROFILE_HEVC_MAIN;
-  if (set_vendor_options(c, name) < 0)
+  if (set_vendor_options(c, name, low_power) < 0)
     goto fail;
   int ret = avcodec_open2(c, codec, NULL);
   if (ret < 0) {
@@ -171,13 +175,32 @@ ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int f
   e->frame->height = height;
   if (av_frame_get_buffer(e->frame, 0) < 0)
     goto fail;
-  *y_stride = e->frame->linesize[0];
-  *uv_stride = e->frame->linesize[1];
-  *uv_offset = e->frame->linesize[0] * height;
   return e;
 fail:
   ipkvm_encoder_close(e);
   return NULL;
+}
+
+// Opens the encoder `name` for width x height NV12 frames and writes the NV12
+// layout that encode reads. Returns NULL when the encoder does not open.
+//
+// Quick Sync has two encoders. The one it calls low power is all fixed
+// function; the other one also runs on the shader units and waits there for a
+// game: on an N100 with a game that fills the GPU, a 1080p frame takes 27 ms
+// in H.264 and 45 ms in H.265, against 13.5 ms and 6.7 ms. Older GPUs lack
+// the first one for some codecs.
+ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int fps, int kbps,
+                                  int *y_stride, int *uv_offset, int *uv_stride) {
+  av_log_set_level(AV_LOG_ERROR);
+  ipkvm_encoder *e = open_encoder(name, width, height, fps, kbps, 1);
+  if (!e && named(name, "qsv"))
+    e = open_encoder(name, width, height, fps, kbps, 0);
+  if (!e)
+    return NULL;
+  *y_stride = e->frame->linesize[0];
+  *uv_stride = e->frame->linesize[1];
+  *uv_offset = e->frame->linesize[0] * height;
+  return e;
 }
 
 // Encodes one NV12 frame and hands each packet the encoder has ready to
