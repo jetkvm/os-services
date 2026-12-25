@@ -258,15 +258,23 @@ pub(super) mod windows {
         is_jetkvm_monitor_name(&wide_string(&target.monitorFriendlyDeviceName))
     }
 
-    /// The size of the mode that the EDID of the path's monitor prefers.
-    pub fn preferred_size(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(u32, u32)> {
+    /// The width, height and refresh rate (rounded up to Hz) of the mode that
+    /// the EDID of the path's monitor prefers.
+    pub fn preferred_mode(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(u32, u32, u32)> {
         let mut mode: DISPLAYCONFIG_TARGET_PREFERRED_MODE = unsafe { mem::zeroed() };
         mode.header._type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
         mode.header.size = mem::size_of::<DISPLAYCONFIG_TARGET_PREFERRED_MODE>() as u32;
         mode.header.adapterId = path.targetInfo.adapterId;
         mode.header.id = path.targetInfo.id;
-        (unsafe { DisplayConfigGetDeviceInfo(&mut mode.header) } == 0)
-            .then_some((mode.width, mode.height))
+        if unsafe { DisplayConfigGetDeviceInfo(&mut mode.header) } != 0 {
+            return None;
+        }
+        let refresh = mode.targetMode.targetVideoSignalInfo.vSyncFreq;
+        if refresh.Denominator == 0 {
+            return None;
+        }
+        let refresh = refresh.Numerator.div_ceil(refresh.Denominator);
+        Some((mode.width, mode.height, refresh))
     }
 
     /// The GDI device name of the path's source, which is the display's

@@ -69,10 +69,10 @@ impl QualityTarget {
         self.max_fps.unwrap_or(FPS)
     }
 
-    /// The requested bitrate, capped at twice the default.
+    /// The requested bitrate, capped at four times the default.
     pub fn effective_kbps(&self, default_kbps: u32) -> u32 {
         self.kbps.map_or(default_kbps, |kbps| {
-            kbps.min(default_kbps.saturating_mul(2))
+            kbps.min(default_kbps.saturating_mul(4))
         })
     }
 
@@ -226,10 +226,10 @@ mod tests {
     }
 
     #[test]
-    fn requested_bitrate_is_capped_at_twice_the_default() {
-        let quality = QualityTarget::from_config(config(30_000, 0));
-        assert_eq!(quality.effective_kbps(9_000), 18_000);
-        assert_eq!(quality.applied_kbps(9_000), 18_000);
+    fn requested_bitrate_is_capped_at_four_times_the_default() {
+        let quality = QualityTarget::from_config(config(50_000, 0));
+        assert_eq!(quality.effective_kbps(9_000), 36_000);
+        assert_eq!(quality.applied_kbps(9_000), 36_000);
         let modest = QualityTarget::from_config(config(4_000, 0));
         assert_eq!(modest.effective_kbps(9_000), 4_000);
     }
