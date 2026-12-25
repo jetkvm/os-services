@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -131,6 +132,15 @@ struct KmsCapture {
   // When the last framebuffer change ended a wait.
   std::chrono::steady_clock::time_point last_flip;
   std::chrono::microseconds period{0};
+  // When the schedule of the KVM wants the next grab, and how long that grab
+  // may wait for a new picture. Without one, the grabs keep `period`.
+  struct Slot {
+    std::chrono::steady_clock::time_point at;
+    std::chrono::microseconds window;
+  };
+  std::optional<Slot> slot;
+  // The last grab in a slot.
+  std::chrono::steady_clock::time_point slot_grab;
 
   KmsCapture() = default;
   KmsCapture(const KmsCapture &) = delete;
@@ -157,8 +167,9 @@ struct KmsCapture {
   // Sleeps until the next frame is due, one period after the last. With a
   // cursor, the next is due a little sooner, and the wait goes on until
   // the display shows a new framebuffer or cursor, or until the picture is
-  // due anyway.
-  void wait_for_frame(KmsCursor *cursor = nullptr);
+  // due anyway. With a slot, waits for it instead. False when the slot has
+  // no new picture and there is nothing to grab.
+  bool wait_for_frame(KmsCursor *cursor = nullptr);
   // Grabs the current scanout. Returns KMS_PULL_ENCODED with `frame` held,
   // or, with nothing held, the pull to report: KMS_PULL_SCANOUT_CHANGED for
   // a new display configuration and KMS_PULL_GRAB_FAILED for a failed grab.
@@ -170,9 +181,17 @@ struct KmsCapture {
   // visible. libdrmtap maps the scanout through its helper, makes a tiled one
   // linear and a 10-bit one 8-bit. Returns 0, or -1 with the reason logged.
   int32_t snapshot(uint8_t *out, size_t len, const drmtap_cursor_info &cursor);
+  // The next wait_for_frame waits `delay_us` for its slot.
+  void set_slot(uint32_t delay_us, uint32_t window_us);
   // The last grab carries another modifier than the pipeline was built
   // with.
   bool other_modifier() const { return modifier != opened_modifier; }
+
+ private:
+  // How long the grab of an unchanged framebuffer waits.
+  std::chrono::microseconds
+  unchanged_wait(std::chrono::steady_clock::time_point now) const;
+  bool wait_for_slot(KmsCursor *cursor);
 };
 
 // The hardware cursor of a capture, read cheaply. libdrmtap reads the cursor

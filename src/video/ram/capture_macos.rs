@@ -3,8 +3,12 @@
 
 use super::{FrameClock, FrameJob};
 use crate::macos::screen_capture::{Frame, Next, ScreenCapture};
+use crate::protocol::VideoSchedule;
 use crate::session::worker::Worker;
-use crate::video::{display::Display, nv12::Nv12Layout, Captured, Configured, FPS, FRAME_INTERVAL};
+use crate::video::{
+    display::Display, nv12::Nv12Layout, schedule::Schedule, Captured, Configured, FPS,
+    FRAME_INTERVAL,
+};
 use std::{
     error::Error,
     time::{Duration, Instant},
@@ -34,6 +38,7 @@ pub struct Source {
     owed: bool,
     /// A frame went to the encoder since the last restart.
     sent: bool,
+    schedule: Schedule,
 }
 
 impl Source {
@@ -45,6 +50,7 @@ impl Source {
             last: None,
             owed: false,
             sent: false,
+            schedule: Schedule::default(),
         };
         source.reopen(display)?;
         Ok(source)
@@ -89,12 +95,13 @@ impl Source {
         self.owed = true;
     }
 
-    /// One capture pass; the stream waits up to one frame interval for a
-    /// frame.
+    /// One capture pass; the stream waits for the schedule, or up to one
+    /// frame interval for a frame.
     pub fn next(&mut self, worker: &Worker) -> Result<Captured, Box<dyn Error>> {
         let capture = self.capture.as_mut().expect("capture is open");
+        let window = self.schedule.wait().unwrap_or(FRAME_INTERVAL);
         let started = Instant::now();
-        let frame = capture.next(FRAME_INTERVAL);
+        let frame = capture.next(window);
         let (capture_us, capture_wait) = self.clock.pass(started);
         match frame {
             Next::Frame(frame) => {
@@ -156,6 +163,11 @@ impl Source {
 
     pub fn keyframe_requested(&mut self) {
         self.owed = true;
+    }
+
+    /// The pipeline captures in this thread, so the schedule stays here.
+    pub fn set_schedule(&mut self, schedule: VideoSchedule, _worker: &Worker) {
+        self.schedule.set(schedule, Instant::now());
     }
 
     /// A new encoder stream needs a current frame even on an idle desktop.

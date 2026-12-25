@@ -251,6 +251,9 @@ impl VideoStream<'_, '_> {
                 self.worker.request_keyframe();
                 self.source.keyframe_requested();
             }
+            Some(ControlRecord::VideoSchedule(schedule)) => {
+                self.source.set_schedule(schedule, self.worker);
+            }
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
                 #[cfg(target_os = "macos")]
                 {

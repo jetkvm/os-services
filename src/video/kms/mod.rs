@@ -11,12 +11,13 @@ pub use capture::{h265_enabled, probe, Backend, CaptureTarget, KmsFailure, Probe
 use super::{
     annex_b::unit_has_parameter_sets,
     display::Display,
+    schedule::Schedule,
     snapshot::{Picture, Snapshots},
     telemetry::{FrameSample, StageWindow},
     within_idr_holdoff, Captured, Configured, EncoderRequest, FramePacer, Pipeline, QualityTarget,
     FIRST_FRAME_TIMEOUT,
 };
-use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig};
+use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig, VideoSchedule};
 use crate::session::worker::{FailureSlot, ServiceReplier, Wire, Worker, WorkerFailure};
 use capture::{KmsEncoder, Pull};
 use std::{
@@ -79,6 +80,7 @@ pub struct KmsPipeline {
     stages: StageWindow,
     snapshots: Snapshots,
     samples: Samples,
+    schedule: Schedule,
 }
 
 impl KmsPipeline {
@@ -97,7 +99,12 @@ impl KmsPipeline {
             stages: StageWindow::new(),
             snapshots: Snapshots::new(),
             samples: Samples::default(),
+            schedule: Schedule::default(),
         }
+    }
+
+    pub fn set_schedule(&mut self, schedule: VideoSchedule) {
+        self.schedule.set(schedule, Instant::now());
     }
 
     /// Announces the stream a new capture produces and makes it the live
@@ -213,6 +220,9 @@ impl KmsPipeline {
 
     /// Pulls one frame and writes its access units.
     fn pull(&mut self, live: &mut Live, wire: &mut Wire) -> (Pull, Written) {
+        if let Some(slot) = self.schedule.take(Instant::now()) {
+            live.capture.set_slot(slot);
+        }
         let codec = self.codec;
         let mut written = Written::default();
         let pull = live.capture.next(self.force_idr, |unit, key, pts_us| {
@@ -570,6 +580,10 @@ impl Source {
     pub fn set_configured(&mut self, _configured: &Configured) {}
 
     pub fn keyframe_requested(&mut self) {}
+
+    pub fn set_schedule(&mut self, schedule: VideoSchedule, worker: &Worker) {
+        worker.set_schedule(schedule);
+    }
 
     pub fn stream_reset(&mut self) -> Result<(), Box<dyn Error>> {
         Ok(())

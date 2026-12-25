@@ -180,6 +180,8 @@ pub struct ControlLink<'a> {
     /// The KVM said at the session's start that it takes the snapshot flag
     /// in video.capabilities.
     video_snapshot: bool,
+    /// The same for the schedule flag.
+    video_schedule: bool,
     deferred: VecDeque<ControlRecord>,
     /// The KVM answers the clipboard registration with its setting.
     clipboard_enabled: bool,
@@ -216,6 +218,7 @@ impl<'a> ControlLink<'a> {
             capture_display: capture_display(settings),
             sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
             video_snapshot: settings.video_snapshot,
+            video_schedule: settings.video_schedule,
             capture_stop,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
@@ -283,6 +286,11 @@ impl<'a> ControlLink<'a> {
     /// session.config said that it knows the flag.
     pub fn offers_snapshot(&self) -> bool {
         self.video_snapshot
+    }
+
+    /// Whether the sender tells this KVM that it follows video.schedule.
+    pub fn offers_schedule(&self) -> bool {
+        self.video_schedule
     }
 
     /// The display the user picked in the KVM's web UI, if any.

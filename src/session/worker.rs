@@ -6,6 +6,8 @@
 
 use super::control::ControlLink;
 use super::CONTROL_POLL;
+#[cfg(target_os = "linux")]
+use crate::protocol::VideoSchedule;
 use crate::protocol::{
     codec, CloseReason, DisplayLayout, Registration, ServiceReply, SnapshotRequest, TerminalReply,
     Transmit, VideoCodec, VideoConfig, VideoStatus, VIDEO_DISPLAY_UNAVAILABLE,
@@ -123,6 +125,9 @@ enum VideoCommand {
         reply: Reply<()>,
     },
     KeyframeRequest,
+    /// The Linux pipeline captures in the worker, on this schedule.
+    #[cfg(target_os = "linux")]
+    Schedule(VideoSchedule),
     /// Asks for a still image of the stream; the answer goes through the
     /// replier.
     Snapshot {
@@ -382,6 +387,8 @@ impl Wire {
             }
             VideoCommand::KeyframeRequest if self.failed() => {}
             VideoCommand::KeyframeRequest => video.keyframe_request(),
+            #[cfg(target_os = "linux")]
+            VideoCommand::Schedule(schedule) => video.set_schedule(schedule),
             VideoCommand::Snapshot { request, replier } => video.snapshot(request, replier),
         }
     }
@@ -514,6 +521,11 @@ impl Worker {
 
     pub fn request_keyframe(&self) {
         self.video(VideoCommand::KeyframeRequest);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_schedule(&self, schedule: VideoSchedule) {
+        self.video(VideoCommand::Schedule(schedule));
     }
 
     pub fn reply(&self, reply: ServiceReply) {

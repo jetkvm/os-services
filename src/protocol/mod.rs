@@ -48,6 +48,7 @@ const VIDEO_FRAME: u16 = 5;
 const VIDEO_REQUEST_KEYFRAME: u16 = 6;
 const VIDEO_SNAPSHOT: u16 = 7;
 const VIDEO_IMAGE: u16 = 8;
+const VIDEO_SCHEDULE: u16 = 9;
 
 const CLIPBOARD_CAPABILITIES: u16 = 1;
 const CLIPBOARD_GET: u16 = 2;
@@ -204,6 +205,9 @@ pub struct VideoCapabilities {
     /// The sender answers video.snapshot. Only for a KVM whose
     /// session.config has `video_snapshot`.
     pub snapshot: bool,
+    /// The sender follows video.schedule. Only for a KVM whose
+    /// session.config has `video_schedule`.
+    pub schedule: bool,
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
@@ -215,6 +219,7 @@ impl VideoCapabilities {
             h265,
             sets_display_mode: false,
             snapshot: false,
+            schedule: false,
             max_width: CAPTURE_MAX_WIDTH,
             max_height: CAPTURE_MAX_HEIGHT,
             max_fps: CAPTURE_MAX_FPS,
@@ -542,6 +547,15 @@ pub struct AccessibilityRequest {
     pub time_limit_ms: u16,
 }
 
+/// video.schedule: when the KVM wants frames.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VideoSchedule {
+    /// The time between two captures; 0 ends the schedule.
+    pub period_us: u32,
+    /// Moves the captures from now on.
+    pub shift_us: i32,
+}
+
 /// video.snapshot: the KVM asks for a still image of the stream.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnapshotRequest {
@@ -631,6 +645,9 @@ pub struct SessionSettings {
     /// The KVM accepts the snapshot flag in video.capabilities.
     #[serde(default)]
     pub video_snapshot: bool,
+    /// The KVM accepts the schedule flag in video.capabilities.
+    #[serde(default)]
+    pub video_schedule: bool,
 }
 
 /// A record the KVM sends to the sender.
@@ -675,6 +692,7 @@ pub enum ControlRecord {
     Update(UpdateRecord),
     AccessibilityGet(AccessibilityRequest),
     VideoSnapshot(SnapshotRequest),
+    VideoSchedule(VideoSchedule),
 }
 
 impl ControlRecord {

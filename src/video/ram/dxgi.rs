@@ -150,6 +150,13 @@ impl Capturer {
         matches!(self, Self::Dxgi(duplication, _) if duplication.pointer_in_frame)
     }
 
+    /// The next image is not early: the caller waited for its time.
+    pub fn frame_due(&mut self) {
+        if let Self::Dxgi(duplication, _) = self {
+            duplication.due = Instant::now();
+        }
+    }
+
     /// Waits up to `timeout` for a new frame and writes it into `nv12` in
     /// `layout`; `nv12` is touched only for a new frame.
     pub fn frame(

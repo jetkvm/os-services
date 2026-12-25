@@ -597,6 +597,10 @@ int32_t kms_vaapi_set_rate(void *handle, int32_t framerate, int32_t kbs) {
   return 0;
 }
 
+void kms_vaapi_set_slot(void *handle, uint32_t delay_us, uint32_t window_us) {
+  static_cast<KmsEncoder *>(handle)->capture.set_slot(delay_us, window_us);
+}
+
 int32_t kms_vaapi_next(void *handle, KmsPacketCallback callback,
                        const void *obj, int32_t force_idr) {
   auto self = static_cast<KmsEncoder *>(handle);
@@ -604,7 +608,8 @@ int32_t kms_vaapi_next(void *handle, KmsPacketCallback callback,
     return KMS_PULL_RATE_REJECTED;
 
   self->stages.begin_frame();
-  self->capture.wait_for_frame(force_idr ? nullptr : &self->hw_cursor);
+  if (!self->capture.wait_for_frame(force_idr ? nullptr : &self->hw_cursor))
+    return KMS_PULL_IDLE;
   self->stages.mark("pace");
   KmsFrame grabbed;
   int32_t pull = self->capture.grab(grabbed, KmsCapture::Formats::PackedRgb);

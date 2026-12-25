@@ -283,8 +283,51 @@ void KmsCapture::set_pacing(int fps) {
       std::min(next_frame, std::chrono::steady_clock::now() + period);
 }
 
-void KmsCapture::wait_for_frame(KmsCursor *cursor) {
+void KmsCapture::set_slot(uint32_t delay_us, uint32_t window_us) {
+  slot = Slot{std::chrono::steady_clock::now() + std::chrono::microseconds(delay_us),
+              std::chrono::microseconds(window_us)};
+}
+
+// A display that flips shows each change as a new framebuffer, so a still
+// picture is grabbed rarely: a grab just before a flip would hold that flip
+// back for a whole encode. Without a recent flip, the desktop may draw into
+// the framebuffer it shows, and only grabs see that.
+std::chrono::microseconds
+KmsCapture::unchanged_wait(std::chrono::steady_clock::time_point now) const {
   using namespace std::chrono;
+  return now - last_flip < seconds(1) ? milliseconds(100) : milliseconds(16);
+}
+
+bool KmsCapture::wait_for_slot(KmsCursor *cursor) {
+  using namespace std::chrono;
+  const Slot wanted = *slot;
+  slot.reset();
+  std::this_thread::sleep_until(wanted.at);
+  auto now = steady_clock::now();
+  if (cursor && last_fb) {
+    const bool flipped = cursor->flipped();
+    bool changed = flipped;
+    while (!changed && !(changed = !cursor->same_planes(last_fb)) &&
+           now < wanted.at + wanted.window) {
+      std::this_thread::sleep_until(
+          std::min<steady_clock::time_point>(wanted.at + wanted.window, now + PLANE_POLL));
+      now = steady_clock::now();
+    }
+    if (!changed && now - slot_grab < unchanged_wait(now)) {
+      cursor->watch(last_fb);
+      return false;
+    }
+    if (flipped || (changed && !cursor->same_desktop(last_fb)))
+      last_flip = now;
+  }
+  slot_grab = next_frame = now;
+  return true;
+}
+
+bool KmsCapture::wait_for_frame(KmsCursor *cursor) {
+  using namespace std::chrono;
+  if (slot)
+    return wait_for_slot(cursor);
   // The shortest time between grabs is a little under the frame period. With
   // the full period, a display at the capture's own rate would drift through
   // the schedule, and frames would wait up to a period for their grab.
@@ -293,15 +336,10 @@ void KmsCapture::wait_for_frame(KmsCursor *cursor) {
   auto now = steady_clock::now();
   if (!cursor) {
     next_frame = std::max(next_frame + period, now);
-    return;
+    return true;
   }
   if (last_fb) {
-    // A display that flips shows each change as a new framebuffer, so a
-    // still picture is grabbed rarely: a grab just before a flip would hold
-    // that flip back for a whole encode. Without a recent flip, the desktop
-    // may draw into the framebuffer it shows, and only grabs see that.
-    const auto idle = std::max<microseconds>(
-        period, now - last_flip < seconds(1) ? milliseconds(100) : microseconds(1000000 / 60));
+    const auto idle = std::max(period, unchanged_wait(now));
     const auto due = next_frame - spacing + idle;
     const bool flipped = cursor->flipped();
     bool changed = flipped;
@@ -319,6 +357,7 @@ void KmsCapture::wait_for_frame(KmsCursor *cursor) {
   // KVM presents: a shorter step would now and then take two flips in a row
   // of a picture that changes on each.
   next_frame = std::clamp(next_frame + period * 16 / 15, now, now + spacing);
+  return true;
 }
 
 int32_t KmsCapture::grab(KmsFrame &frame, Formats formats) {
