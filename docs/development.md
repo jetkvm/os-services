@@ -80,7 +80,10 @@ This command records 30 seconds of the display to `out.h264`. Then it shows the 
 - To select the display, add `--capture-test-display NAME`.
 - To encode H.265 instead of H.264, add `--capture-test-h265`.
 
-On a computer with NVIDIA's driver, the test also writes the time of each stage of a frame every 5 seconds, in a line that starts with `kms nvenc stages`. The stages are `pace` (the wait for the next frame), `grab`, `cursor`, `draw`, `copy` and `encode`. Each stage shows its median and its 95th percentile in milliseconds. To get these lines from a service that you run with `--run`, set the environment variable `OS_SERVICES_KMS_STAGES=1`.
+The test also writes the time of each stage of a frame every 5 seconds, in a line that starts with `kms vaapi stages` or `kms nvenc stages`. Each stage shows its median and its 95th percentile in milliseconds. To get these lines from a service that you run with `--run`, set the environment variable `OS_SERVICES_KMS_STAGES=1`. The stages are:
+
+- Intel and AMD: `pace` (the wait for the next frame), `grab`, `map`, `cursor`, `compose`, `submit`, `encode` and `write`.
+- NVIDIA: `pace`, `grab`, `cursor`, `draw`, `copy` and `encode`.
 
 ## Test tools
 

@@ -107,7 +107,7 @@ static SCDisplay *shareable_display(uint32_t display_id, char *error, size_t err
     return nil;
 }
 
-// Starts a stream of the display at width x height pixels, at most fps
+// Starts a stream of the display at width x height pixels, for about fps
 // frames a second. Returns NULL and writes the reason into error on failure.
 void *guest_capture_start(uint32_t display_id, size_t width, size_t height, int32_t fps,
                           char *error, size_t error_length) {
@@ -122,7 +122,11 @@ void *guest_capture_start(uint32_t display_id, size_t width, size_t height, int3
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_601_4;
         config.showsCursor = YES;
-        config.minimumFrameInterval = CMTimeMake(1, fps);
+        // Shorter than the frames are apart: with exactly their spacing,
+        // ScreenCaptureKit holds each frame of a display that refreshes at
+        // fps for up to 3 ms and drops about one in ten. At 225 Hz it still
+        // passes every second frame.
+        config.minimumFrameInterval = CMTimeMake(6, fps * 7);
         // The capture keeps its newest frame and the output one more, so
         // the stream writes into the other two.
         config.queueDepth = 4;

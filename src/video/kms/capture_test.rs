@@ -283,7 +283,7 @@ fn stream(
 /// Runs the capture test for the arguments after the program name; returns
 /// the process exit code.
 pub fn run(args: &[&str]) -> i32 {
-    // The NVENC pipeline prints its per-stage frame times with this set.
+    // The pipelines print their per-stage frame times with this set.
     if std::env::var_os("OS_SERVICES_KMS_STAGES").is_none() {
         // SAFETY: no other thread exists yet.
         unsafe { std::env::set_var("OS_SERVICES_KMS_STAGES", "1") };

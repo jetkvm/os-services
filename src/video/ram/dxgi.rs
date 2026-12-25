@@ -12,6 +12,7 @@ use crate::video::{
         pixels::{bgra_to_nv12, Rect, BGRA_BYTES},
         Nv12Layout,
     },
+    FRAME_INTERVAL,
 };
 use std::{
     io, mem, ptr, slice,
@@ -19,7 +20,7 @@ use std::{
 };
 use winapi::{
     shared::{
-        dxgi::IDXGIResource,
+        dxgi::{IDXGIDevice, IDXGIResource},
         dxgi1_2::{IDXGIOutputDuplication, DXGI_OUTDUPL_FRAME_INFO},
         dxgiformat::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12},
         dxgitype::{
@@ -56,6 +57,18 @@ use winapi::{
     },
     Interface,
 };
+
+/// The time to the next frame after one that came on time: a little under
+/// FRAME_INTERVAL, so that a display at the stream's own rate passes each
+/// image.
+const FRAME_SPACING: Duration = Duration::from_micros(FRAME_INTERVAL.as_micros() as u64 * 19 / 20);
+/// The step of the schedule that lets a frame come sooner after a late one:
+/// two refreshes at 225 Hz, the fastest display that the KVM presents. A
+/// shorter step would now and then take two images in a row of a picture
+/// that changes on each refresh.
+const FRAME_STEP: Duration = Duration::from_micros(FRAME_INTERVAL.as_micros() as u64 * 16 / 15);
+/// How long an early image waits past its time for a newer one.
+const EARLY_GRACE: Duration = Duration::from_micros(FRAME_INTERVAL.as_micros() as u64 / 4);
 
 /// What a capture pass got.
 pub enum Grab {
@@ -187,6 +200,12 @@ pub struct Duplication {
     /// CPU-readable copies of the NV12 output or of the BGRA desktop.
     nv12_readback: Option<Com<ID3D11Texture2D>>,
     bgra_readback: Option<Com<ID3D11Texture2D>>,
+    /// When the next frame is due.
+    due: Instant,
+    /// A copy of the newest desktop image that came before `due`, and
+    /// whether it is still to be delivered.
+    early: Option<Com<ID3D11Texture2D>>,
+    early_waits: bool,
     pointer_in_frame: bool,
 }
 
@@ -231,61 +250,128 @@ impl Duplication {
             converter,
             nv12_readback: None,
             bgra_readback: None,
+            due: Instant::now(),
+            early: None,
+            early_waits: false,
             pointer_in_frame: false,
         })
     }
 
+    /// The next frame: the first image once it is due, which has the newest
+    /// input in it. A display faster than the stream has images before that;
+    /// the last one is kept, and is the frame when no other follows soon.
     fn frame(
         &mut self,
         timeout: Duration,
         layout: &Nv12Layout,
         nv12: &mut Vec<u8>,
     ) -> io::Result<Grab> {
-        let mut info: DXGI_OUTDUPL_FRAME_INFO = unsafe { mem::zeroed() };
-        let mut resource: *mut IDXGIResource = ptr::null_mut();
-        let acquired = unsafe {
-            self.duplication
-                .AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut resource)
-        };
-        match acquired {
-            DXGI_ERROR_WAIT_TIMEOUT => return Ok(Grab::Unchanged),
-            DXGI_ERROR_ACCESS_LOST | DXGI_ERROR_INVALID_CALL => return Ok(Grab::Invalidated),
-            result => check(result)?,
+        let deadline = Instant::now() + timeout;
+        loop {
+            let until = if self.early_waits {
+                deadline.min(self.due + EARLY_GRACE)
+            } else {
+                deadline
+            };
+            let wait = until.saturating_duration_since(Instant::now());
+            let mut info: DXGI_OUTDUPL_FRAME_INFO = unsafe { mem::zeroed() };
+            let mut resource: *mut IDXGIResource = ptr::null_mut();
+            let acquired = unsafe {
+                self.duplication.AcquireNextFrame(
+                    wait.as_micros().div_ceil(1000) as u32,
+                    &mut info,
+                    &mut resource,
+                )
+            };
+            match acquired {
+                DXGI_ERROR_WAIT_TIMEOUT if self.early_waits => {
+                    let early = self.early.clone().expect("an early image waits");
+                    return self.deliver(&early, layout, nv12);
+                }
+                DXGI_ERROR_WAIT_TIMEOUT => return Ok(Grab::Unchanged),
+                DXGI_ERROR_ACCESS_LOST | DXGI_ERROR_INVALID_CALL => return Ok(Grab::Invalidated),
+                result => check(result)?,
+            }
+            let resource = Com::new(resource);
+            let grab = self.grab(&info, resource, layout, nv12);
+            unsafe { self.duplication.ReleaseFrame() };
+            if let Some(grab) = grab? {
+                return Ok(grab);
+            }
         }
-        let resource = Com::new(resource);
-        let grab = self.grab(&info, resource, layout, nv12);
-        unsafe { self.duplication.ReleaseFrame() };
-        grab
     }
 
+    /// The acquired image as a frame, or None when it came too soon.
     fn grab(
         &mut self,
         info: &DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<Com<IDXGIResource>>,
         layout: &Nv12Layout,
         nv12: &mut Vec<u8>,
-    ) -> io::Result<Grab> {
+    ) -> io::Result<Option<Grab>> {
         // The pointer position is valid only alongside a mouse update. A
         // pointer that is not separately visible is drawn into the image.
         if unsafe { *info.LastMouseUpdateTime.QuadPart() } != 0 {
             self.pointer_in_frame = info.PointerPosition.Visible == FALSE;
         }
         if unsafe { *info.LastPresentTime.QuadPart() } == 0 {
-            return Ok(Grab::Unchanged);
+            return Ok((!self.early_waits).then_some(Grab::Unchanged));
         }
         let texture: Com<ID3D11Texture2D> = resource
             .and_then(|resource| resource.cast())
             .ok_or_else(|| io::Error::other("the desktop frame is not a texture"))?;
-        let mut desc: D3D11_TEXTURE2D_DESC = unsafe { mem::zeroed() };
-        unsafe { texture.GetDesc(&mut desc) };
+        if Instant::now() < self.due {
+            self.keep_early(&texture)?;
+            return Ok(None);
+        }
+        self.deliver(&texture, layout, nv12).map(Some)
+    }
+
+    fn keep_early(&mut self, texture: &Com<ID3D11Texture2D>) -> io::Result<()> {
+        let desc = describe(texture);
+        let reusable = self.early.as_ref().is_some_and(|early| {
+            let kept = describe(early);
+            (kept.Width, kept.Height, kept.Format) == (desc.Width, desc.Height, desc.Format)
+        });
+        if !reusable {
+            let copy = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                ..desc
+            };
+            self.early = Some(create_texture(&self.device, &copy)?);
+        }
+        let early = self.early.as_ref().expect("created above");
+        unsafe {
+            self.context.CopyResource(
+                early.as_ptr() as *mut ID3D11Resource,
+                texture.as_ptr() as *mut ID3D11Resource,
+            );
+        }
+        self.early_waits = true;
+        Ok(())
+    }
+
+    /// Converts a desktop image into the frame.
+    fn deliver(
+        &mut self,
+        texture: &Com<ID3D11Texture2D>,
+        layout: &Nv12Layout,
+        nv12: &mut Vec<u8>,
+    ) -> io::Result<Grab> {
+        self.early_waits = false;
+        let desc = describe(texture);
         if (desc.Width, desc.Height) != self.source {
             return Ok(Grab::Resized);
         }
         let started = Instant::now();
+        self.due = (self.due + FRAME_STEP).clamp(started, started + FRAME_SPACING);
         nv12.resize(layout.buffer_len(), 0);
         let on_gpu = self.converter.is_some()
             && self
-                .convert_on_gpu(&texture, layout, nv12)
+                .convert_on_gpu(texture, layout, nv12)
                 .map_err(|err| {
                     eprintln!("GPU NV12 conversion failed ({err}); converting on the CPU");
                     self.converter = None;
@@ -295,7 +381,7 @@ impl Duplication {
             if self.rotation >= DXGI_MODE_ROTATION_ROTATE90 {
                 return Ok(Grab::Invalidated);
             }
-            self.convert_on_cpu(&texture, &desc, layout, nv12)?;
+            self.convert_on_cpu(texture, &desc, layout, nv12)?;
         }
         Ok(Grab::Frame {
             convert: started.elapsed(),
@@ -364,6 +450,9 @@ impl Duplication {
     }
 }
 
+/// The highest priority of IDXGIDevice::SetGPUThreadPriority.
+const GPU_THREAD_PRIORITY_MAX: i32 = 7;
+
 /// A device on the display's adapter, with video support when the driver
 /// offers it.
 fn create_device(output: &Output) -> io::Result<(Com<ID3D11Device>, Com<ID3D11DeviceContext>)> {
@@ -385,11 +474,22 @@ fn create_device(output: &Output) -> io::Result<(Com<ID3D11Device>, Com<ID3D11De
             )
         };
         if let (S_OK, Some(device), Some(context)) = (last, Com::new(device), Com::new(context)) {
+            if let Some(dxgi) = device.cast::<IDXGIDevice>() {
+                // A game keeps the queue of the graphics card full; the
+                // conversion of a frame is short and goes first.
+                unsafe { dxgi.SetGPUThreadPriority(GPU_THREAD_PRIORITY_MAX) };
+            }
             return Ok((device, context));
         }
     }
     check(last)?;
     Err(io::Error::other("D3D11CreateDevice returned no device"))
+}
+
+fn describe(texture: &Com<ID3D11Texture2D>) -> D3D11_TEXTURE2D_DESC {
+    let mut desc: D3D11_TEXTURE2D_DESC = unsafe { mem::zeroed() };
+    unsafe { texture.GetDesc(&mut desc) };
+    desc
 }
 
 /// The staging texture in `slot` for `desc`, created or replaced as needed.
@@ -399,8 +499,7 @@ fn readback(
     desc: &D3D11_TEXTURE2D_DESC,
 ) -> io::Result<Com<ID3D11Texture2D>> {
     if let Some(texture) = slot {
-        let mut current: D3D11_TEXTURE2D_DESC = unsafe { mem::zeroed() };
-        unsafe { texture.GetDesc(&mut current) };
+        let current = describe(texture);
         if (current.Width, current.Height, current.Format) == (desc.Width, desc.Height, desc.Format)
         {
             return Ok(texture.clone());

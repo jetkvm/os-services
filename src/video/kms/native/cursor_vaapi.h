@@ -49,31 +49,35 @@ class CursorVpp {
     return 0;
   }
 
+  // `input` is the scanout as a VA surface, or nullptr for a format that the
+  // filter graph was not built for; EGL then imports `prime` by its own
+  // format.
   int compose(AVFrame *input, AVFrame *prime, AVFrame *output,
               const drmtap_cursor_info &cursor) {
+    const AVFrame *picture = input ? input : prime;
     av_frame_unref(output);
     int ret = av_hwframe_get_buffer(frames, output, 0);
     if (ret < 0)
       return ret;
-    if ((ret = av_frame_copy_props(output, input)) < 0)
+    if ((ret = av_frame_copy_props(output, picture)) < 0)
       return ret;
 
-    VASurfaceID desktop_surface = surface(input);
+    VASurfaceID desktop_surface = input ? surface(input) : VA_INVALID_SURFACE;
     av_frame_unref(rgb);
     auto scanout = reinterpret_cast<AVDRMFrameDescriptor *>(prime->data[0]);
     const bool shown = cursor.visible && cursor.pixels && cursor.width && cursor.height;
     if (shown && (cursor.width > 1024 || cursor.height > 1024))
       return AVERROR(EINVAL);
-    if (shown || has_auxiliary_planes(scanout)) {
+    if (!input || shown || has_auxiliary_planes(scanout)) {
       if ((ret = av_hwframe_get_buffer(rgb_frames, rgb, 0)) < 0)
         return ret;
-      if (!gl.compose(display, scanout, surface(rgb), input->width, input->height, cursor)) {
+      if (!gl.compose(display, scanout, surface(rgb), picture->width, picture->height, cursor)) {
         LOG_ERROR("scanout EGL composition failed");
         return AVERROR(EIO);
       }
       desktop_surface = surface(rgb);
     }
-    VARectangle desktop = {0, 0, uint16_t(input->width), uint16_t(input->height)};
+    VARectangle desktop = {0, 0, uint16_t(picture->width), uint16_t(picture->height)};
     VAProcPipelineParameterBuffer params = {};
     params.surface = desktop_surface;
     params.surface_region = &desktop;

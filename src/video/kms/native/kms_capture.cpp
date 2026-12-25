@@ -31,6 +31,9 @@ void log_av_error(const char *operation, int error) {
 
 namespace {
 
+// How often a wait looks at the display's planes. One look costs about 10 us.
+constexpr std::chrono::microseconds PLANE_POLL{400};
+
 Drmtap load_drmtap() {
   Drmtap lib;
   // A packaged sender carries its own copy and names it in the environment;
@@ -84,6 +87,22 @@ Drmtap load_drmtap() {
     lib.handle = nullptr;
   }
   return lib;
+}
+
+bool packed_rgb(uint32_t format) {
+  switch (format) {
+  case DRM_FORMAT_XRGB8888:
+  case DRM_FORMAT_ARGB8888:
+  case DRM_FORMAT_XBGR8888:
+  case DRM_FORMAT_ABGR8888:
+  case DRM_FORMAT_XRGB2101010:
+  case DRM_FORMAT_ARGB2101010:
+  case DRM_FORMAT_XBGR2101010:
+  case DRM_FORMAT_ABGR2101010:
+    return true;
+  default:
+    return false;
+  }
 }
 
 // Copies the rows of a mapped grab of RGB565 into `out` as XRGB8888. The
@@ -240,11 +259,10 @@ void KmsCapture::close() {
 bool KmsCapture::adopt(const drmtap_dmabuf_desc &desc) {
   width = int(desc.width);
   height = int(desc.height);
-  fourcc = desc.format;
+  buffer_format = fourcc = desc.format;
   modifier = desc.modifier;
   opened_modifier = desc.modifier;
-  // A later grab is refused unless it has this size and format; one with
-  // another modifier measures its buffer again (grab).
+  // A later change of format or modifier requires a new size query.
   off_t size = lseek(desc.dma_buf_fd, 0, SEEK_END);
   if (size < 0) {
     LOG_ERROR("dma-buf size query failed");
@@ -265,17 +283,45 @@ void KmsCapture::set_pacing(int fps) {
       std::min(next_frame, std::chrono::steady_clock::now() + period);
 }
 
-void KmsCapture::wait_for_frame() {
-  // A grab returns the current scanout at once, so this paces the capture at
-  // the configured rate.
+void KmsCapture::wait_for_frame(KmsCursor *cursor) {
+  using namespace std::chrono;
+  // The shortest time between grabs is a little under the frame period. With
+  // the full period, a display at the capture's own rate would drift through
+  // the schedule, and frames would wait up to a period for their grab.
+  const steady_clock::duration spacing = period * 19 / 20;
   std::this_thread::sleep_until(next_frame);
-  auto now = std::chrono::steady_clock::now();
-  next_frame += period;
-  if (next_frame < now)
-    next_frame = now;
+  auto now = steady_clock::now();
+  if (!cursor) {
+    next_frame = std::max(next_frame + period, now);
+    return;
+  }
+  if (last_fb) {
+    // A display that flips shows each change as a new framebuffer, so a
+    // still picture is grabbed rarely: a grab just before a flip would hold
+    // that flip back for a whole encode. Without a recent flip, the desktop
+    // may draw into the framebuffer it shows, and only grabs see that.
+    const auto idle = std::max<microseconds>(
+        period, now - last_flip < seconds(1) ? milliseconds(100) : microseconds(1000000 / 60));
+    const auto due = next_frame - spacing + idle;
+    const bool flipped = cursor->flipped();
+    bool changed = flipped;
+    while (!changed && !(changed = !cursor->same_planes(last_fb)) && now < due) {
+      std::this_thread::sleep_until(std::min(due, now + PLANE_POLL));
+      now = steady_clock::now();
+    }
+    now = steady_clock::now();
+    // A move of only the cursor is not a flip.
+    if (flipped || (changed && !cursor->same_desktop(last_fb)))
+      last_flip = now;
+  }
+  // The grabs keep a schedule, so after a late flip the next one can come
+  // sooner. Its step is two refreshes at 225 Hz, the fastest display that the
+  // KVM presents: a shorter step would now and then take two flips in a row
+  // of a picture that changes on each.
+  next_frame = std::clamp(next_frame + period * 16 / 15, now, now + spacing);
 }
 
-int32_t KmsCapture::grab(KmsFrame &frame) {
+int32_t KmsCapture::grab(KmsFrame &frame, Formats formats) {
   // A compositor can reassign a CRTC without changing the scanout size. The
   // caller rebuilds the capture, and the open resolves the connector's CRTC
   // again.
@@ -287,30 +333,31 @@ int32_t KmsCapture::grab(KmsFrame &frame) {
     log_drmtap_error(lib, ctx, "drmtap grab failed");
     return KMS_PULL_GRAB_FAILED;
   }
-  // A scanout of another size or format is another display configuration;
-  // the caller rebuilds the pipeline for it.
-  if (int(frame.desc.width) != width || int(frame.desc.height) != height ||
-      frame.desc.format != fourcc) {
+  // Full-screen applications can switch between 8-bit and 10-bit RGB
+  // on the same display. A caller that samples the DMA-BUF directly can
+  // keep its encoder and use each buffer's own format and modifier.
+  const bool compatible = frame.desc.format == fourcc ||
+                          (formats == Formats::PackedRgb && packed_rgb(fourcc) &&
+                           packed_rgb(frame.desc.format));
+  if (!compatible || int(frame.desc.width) != width ||
+      int(frame.desc.height) != height) {
     release(frame);
     return KMS_PULL_SCANOUT_CHANGED;
   }
-  // An X server flips between its screen pixmap and a flip buffer of the
-  // same size and format with another tiling modifier, for example when a
-  // window goes full screen or a flip fails. Each frame carries its own
-  // modifier into the encoder's import, so the stream goes on and only the
-  // buffer's size is measured again. An import that fails while the
-  // modifier is not the one the pipeline was built with rebuilds the
-  // pipeline.
-  if (frame.desc.modifier != modifier) {
+  // The format and tiling modifier can change independently. Measure
+  // the new buffer even when switching back to the original format.
+  if (frame.desc.modifier != modifier || frame.desc.format != buffer_format) {
     off_t size = lseek(frame.desc.dma_buf_fd, 0, SEEK_END);
     if (size < 0) {
       release(frame);
       LOG_ERROR("dma-buf size query failed");
       return KMS_PULL_SCANOUT_CHANGED;
     }
+    buffer_format = frame.desc.format;
     modifier = frame.desc.modifier;
     buffer_size = size_t(size);
   }
+  last_fb = frame.desc.fb_id;
   return KMS_PULL_ENCODED;
 }
 
@@ -348,6 +395,13 @@ int32_t KmsCapture::snapshot(uint8_t *out, size_t len,
 }
 
 KmsCursor::~KmsCursor() {
+  {
+    std::lock_guard<std::mutex> lock(watch_mutex);
+    closing = true;
+  }
+  watch_changed.notify_one();
+  if (watcher.joinable())
+    watcher.join();
   if (fd >= 0)
     ::close(fd);
 }
@@ -449,9 +503,81 @@ int KmsCursor::fetch_image(const KmsCapture &capture) {
   return ret;
 }
 
+bool KmsCursor::same_planes(uint32_t desktop_fb) {
+  return same_desktop(desktop_fb) && same_cursor();
+}
+
+bool KmsCursor::same_desktop(uint32_t desktop_fb) {
+  if (fd < 0 || !crtc)
+    return false;
+  drmModeCrtc *screen = drmModeGetCrtc(fd, crtc);
+  if (!screen)
+    return false;
+  bool same = screen->buffer_id == desktop_fb;
+  drmModeFreeCrtc(screen);
+  return same;
+}
+
+void KmsCursor::watch(uint32_t desktop_fb) {
+  if (!watcher.joinable())
+    watcher = std::thread(&KmsCursor::run_watch, this);
+  {
+    std::lock_guard<std::mutex> lock(watch_mutex);
+    watched_fb = desktop_fb;
+    flip_seen = false;
+  }
+  watch_changed.notify_one();
+}
+
+bool KmsCursor::flipped() {
+  std::lock_guard<std::mutex> lock(watch_mutex);
+  watched_fb = 0;
+  return flip_seen;
+}
+
+void KmsCursor::run_watch() {
+  std::unique_lock<std::mutex> lock(watch_mutex);
+  while (!closing) {
+    if (!watched_fb || flip_seen) {
+      watch_changed.wait(lock);
+      continue;
+    }
+    flip_seen = !same_desktop(watched_fb);
+    if (!flip_seen)
+      watch_changed.wait_for(lock, PLANE_POLL);
+  }
+}
+
+bool KmsCursor::same_cursor() {
+  uint64_t fb;
+  int32_t x, y;
+  return cursor_state(fb, x, y) && fb == image_fb &&
+         (!fb || (x == image.x && y == image.y));
+}
+
+bool KmsCursor::cursor_state(uint64_t &fb, int32_t &x, int32_t &y) {
+  // Look at the last active plane first. A cursor can move to another
+  // plane or disappear altogether.
+  for (size_t i = 0; i < planes.size(); ++i) {
+    uint64_t plane_crtc;
+    if (!plane_state(planes[i], fb, plane_crtc, x, y))
+      return false;
+    if (fb && bound(plane_crtc)) {
+      if (i)
+        std::swap(planes[0], planes[i]);
+      return true;
+    }
+  }
+  fb = 0;
+  return true;
+}
+
 int KmsCursor::read(const KmsCapture &capture, drmtap_cursor_info &out) {
   out = {};
-  if (fd < 0) {
+  uint64_t fb;
+  int32_t x, y;
+  if (fd < 0 || !cursor_state(fb, x, y)) {
+    image_fb = 0;
     int ret = fetch_image(capture);
     if (ret < 0 || !image.visible)
       return ret;
@@ -459,19 +585,9 @@ int KmsCursor::read(const KmsCapture &capture, drmtap_cursor_info &out) {
     out.pixels = pixels.data();
     return 0;
   }
-  // The plane bound last is checked first; another plane is looked for only
-  // when that one has left the CRTC, as when the cursor hides.
-  uint64_t fb = 0, plane_crtc = 0;
-  int32_t x = 0, y = 0;
-  bool found = false;
-  for (size_t i = 0; i < planes.size() && !found; ++i) {
-    found = plane_state(planes[i], fb, plane_crtc, x, y) && fb && bound(plane_crtc);
-    if (found && i > 0)
-      std::swap(planes[0], planes[i]);
-  }
   // A hidden cursor drops the kept image, so the next one shown is read
   // again even under the same framebuffer.
-  if (!found) {
+  if (!fb) {
     image_fb = 0;
     return 0;
   }
@@ -486,10 +602,10 @@ int KmsCursor::read(const KmsCapture &capture, drmtap_cursor_info &out) {
     image_fb = fb;
     image_at = now;
   }
+  image.x = x;
+  image.y = y;
   out = image;
   out.visible = 1;
-  out.x = x;
-  out.y = y;
   out.pixels = pixels.data();
   return 0;
 }
