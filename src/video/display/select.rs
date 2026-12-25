@@ -270,7 +270,10 @@ pub(super) mod windows {
             return None;
         }
         let refresh = mode.targetMode.targetVideoSignalInfo.vSyncFreq;
-        let refresh = refresh.Numerator.checked_div(refresh.Denominator)? + 1;
+        if refresh.Denominator == 0 {
+            return None;
+        }
+        let refresh = refresh.Numerator.div_ceil(refresh.Denominator);
         Some((mode.width, mode.height, refresh))
     }
 
