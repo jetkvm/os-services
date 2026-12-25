@@ -489,6 +489,8 @@ int32_t encode_in_software(KmsEncoder *self, int32_t force_idr, uint64_t pts_us,
     LOG_ERROR("OpenH264 encode failed: " + std::to_string(ret));
     return -8;
   }
+  self->stages.mark("encode");
+  self->stages.end_frame();
   return KMS_PULL_ENCODED;
 }
 
