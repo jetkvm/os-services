@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub at: Instant,
-    /// How long the capture may wait for a new picture. A later one belongs
-    /// to the next slot: it would be with the viewer no sooner.
+    /// How long the capture may wait for a new picture, from `at` or, when
+    /// that has passed, from now. A later one belongs to the next slot: it
+    /// would be with the viewer no sooner.
     pub window: Duration,
 }
 
@@ -53,9 +54,10 @@ impl Schedule {
         }
         let at = grid.next;
         grid.next += grid.period;
+        let end = at + grid.period / 4;
         Some(Slot {
             at,
-            window: grid.period / 4,
+            window: end.saturating_duration_since(at.max(now)),
         })
     }
 
@@ -127,10 +129,16 @@ mod tests {
     fn a_late_pass_takes_the_slot_it_missed_by_less_than_half_a_period() {
         let start = Instant::now();
         let mut first = schedule(start);
-        let slot = first.take(start + PERIOD + PERIOD / 4).unwrap();
+        let slot = first.take(start + PERIOD + PERIOD / 5).unwrap();
         assert_eq!(slot.at, start + PERIOD);
+        assert_eq!(slot.window, PERIOD / 4 - PERIOD / 5);
+        let mut later = schedule(start);
+        let slot = later.take(start + PERIOD + PERIOD / 3).unwrap();
+        assert_eq!(slot.at, start + PERIOD);
+        assert_eq!(slot.window, Duration::ZERO);
         let mut second = schedule(start);
         let slot = second.take(start + PERIOD * 4 + PERIOD * 3 / 4).unwrap();
         assert_eq!(slot.at, start + PERIOD * 5);
+        assert_eq!(slot.window, PERIOD / 4);
     }
 }
