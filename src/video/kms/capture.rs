@@ -333,12 +333,13 @@ impl KmsEncoder {
     /// The next pull waits for `slot`. It is idle when the slot has no new
     /// picture.
     pub fn set_slot(&mut self, slot: Slot) {
-        let delay = slot.at.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let delay = slot.at.saturating_duration_since(now);
         unsafe {
             (self.functions.set_slot)(
                 self.handle,
                 delay.as_micros() as u32,
-                slot.window.as_micros() as u32,
+                slot.window(now).as_micros() as u32,
             )
         }
     }

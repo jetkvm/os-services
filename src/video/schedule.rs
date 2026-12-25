@@ -9,10 +9,17 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub at: Instant,
+    /// The capture may wait until then for a new picture. A later one belongs
+    /// to the next slot: it would be with the viewer no sooner.
+    end: Instant,
+}
+
+impl Slot {
     /// How long the capture may wait for a new picture, from `at` or, when
-    /// that has passed, from now. A later one belongs to the next slot: it
-    /// would be with the viewer no sooner.
-    pub window: Duration,
+    /// that has passed, from `now`.
+    pub fn window(&self, now: Instant) -> Duration {
+        self.end.saturating_duration_since(self.at.max(now))
+    }
 }
 
 /// The slots, `period` apart. Off until the KVM sends a period.
@@ -54,10 +61,9 @@ impl Schedule {
         }
         let at = grid.next;
         grid.next += grid.period;
-        let end = at + grid.period / 4;
         Some(Slot {
             at,
-            window: end.saturating_duration_since(at.max(now)),
+            end: at + grid.period / 4,
         })
     }
 
@@ -67,7 +73,7 @@ impl Schedule {
     pub fn wait(&mut self) -> Option<Duration> {
         let slot = self.take(Instant::now())?;
         std::thread::sleep(slot.at.saturating_duration_since(Instant::now()));
-        Some(slot.window)
+        Some(slot.window(Instant::now()))
     }
 }
 
@@ -129,16 +135,19 @@ mod tests {
     fn a_late_pass_takes_the_slot_it_missed_by_less_than_half_a_period() {
         let start = Instant::now();
         let mut first = schedule(start);
-        let slot = first.take(start + PERIOD + PERIOD / 5).unwrap();
+        let slot = first.take(start + PERIOD + PERIOD / 4).unwrap();
         assert_eq!(slot.at, start + PERIOD);
-        assert_eq!(slot.window, PERIOD / 4 - PERIOD / 5);
-        let mut later = schedule(start);
-        let slot = later.take(start + PERIOD + PERIOD / 3).unwrap();
-        assert_eq!(slot.at, start + PERIOD);
-        assert_eq!(slot.window, Duration::ZERO);
         let mut second = schedule(start);
         let slot = second.take(start + PERIOD * 4 + PERIOD * 3 / 4).unwrap();
         assert_eq!(slot.at, start + PERIOD * 5);
-        assert_eq!(slot.window, PERIOD / 4);
+    }
+
+    #[test]
+    fn a_late_slot_keeps_the_end_of_its_window() {
+        let start = Instant::now();
+        let slot = schedule(start).take(start).unwrap();
+        assert_eq!(slot.window(start), PERIOD / 4);
+        assert_eq!(slot.window(slot.at + PERIOD / 5), PERIOD / 4 - PERIOD / 5);
+        assert_eq!(slot.window(slot.at + PERIOD / 3), Duration::ZERO);
     }
 }
