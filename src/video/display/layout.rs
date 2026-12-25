@@ -7,7 +7,7 @@
 //! Topology is the part an EDID cannot express, and it matters only while
 //! another display is connected.
 
-use super::{find_online, online_names, select};
+use super::{online_names, select};
 use crate::protocol::{DisplayLayout, VideoConfig};
 use std::error::Error;
 
@@ -15,10 +15,29 @@ use std::error::Error;
 /// in `video.capabilities`.
 pub const SETS_MODE: bool = platform::SETS_MODE;
 
-/// Gives the KVM display the mode with the size in `config`, when it has
-/// another. The stream calls it for a short time after the KVM applied its
-/// settings, so a mode that the user picks on the computer stays until the
-/// next apply.
+/// A display mode: its size in pixels and its refresh rate, rounded to Hz.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mode {
+    width: u32,
+    height: u32,
+    refresh: u32,
+}
+
+impl Mode {
+    /// Whether the display already has `wanted`. Windows lists 59.94 Hz as
+    /// 60 and reports it as 59 once it is set.
+    fn is(self, wanted: Mode) -> bool {
+        (self.width, self.height) == (wanted.width, wanted.height)
+            && self.refresh.abs_diff(wanted.refresh) <= 1
+    }
+}
+
+/// Gives the KVM display the mode that its EDID prefers for the size in
+/// `config`, when it has another size or refresh rate. A desktop that knows
+/// the monitor gives it the mode it had, which can be a 60 Hz one from
+/// before the KVM offered a fast one. The stream calls it for a short time
+/// after the KVM applied its settings, so a mode that the user picks on the
+/// computer stays until the next apply.
 ///
 /// Only the display that the KVM presents for `config` is changed: the one
 /// KVM display that has that size as its preferred mode, also when capture
@@ -33,17 +52,19 @@ pub fn apply_mode(config: VideoConfig) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let size = (config.width, config.height);
-    let mut presented = select::kvm_display_names()
-        .into_iter()
-        .filter(|name| platform::preferred_size(name) == Some(size));
-    let (Some(name), None) = (presented.next(), presented.next()) else {
+    let mut presented = select::kvm_display_names().into_iter().filter_map(|name| {
+        let mode = platform::preferred_mode(&name)?;
+        ((mode.width, mode.height) == size).then_some((name, mode))
+    });
+    let (Some((name, mode)), None) = (presented.next(), presented.next()) else {
         return Ok(());
     };
-    let current =
-        find_online(&name)?.map(|display| (display.width() as u32, display.height() as u32));
-    if current.is_some_and(|current| current != size) {
-        platform::set_mode(&name, size)?;
-        eprintln!("KVM display mode set: {}x{}", size.0, size.1);
+    if platform::current_mode(&name).is_some_and(|current| !current.is(mode)) {
+        platform::set_mode(&name, mode)?;
+        eprintln!(
+            "KVM display mode set: {}x{} at {} Hz",
+            mode.width, mode.height, mode.refresh
+        );
     }
     Ok(())
 }
@@ -90,11 +111,15 @@ mod platform {
     /// plugs the monitor again (GNOME mutter issue 3170).
     pub const SETS_MODE: bool = false;
 
-    pub fn preferred_size(_display_name: &str) -> Option<(u32, u32)> {
+    pub fn preferred_mode(_display_name: &str) -> Option<Mode> {
         None
     }
 
-    pub fn set_mode(_display_name: &str, _size: (u32, u32)) -> Result<(), Box<dyn Error>> {
+    pub fn current_mode(_display_name: &str) -> Option<Mode> {
+        None
+    }
+
+    pub fn set_mode(_display_name: &str, _mode: Mode) -> Result<(), Box<dyn Error>> {
         Ok(())
     }
 
@@ -181,6 +206,7 @@ mod platform {
         CFArrayGetValueAtIndex, CFDictionaryRef, CFRelease, CGConfigureDisplayWithDisplayMode,
         CGConfigureOption, CGDisplay, CGDisplayConfigRef, CGDisplayCopyAllDisplayModes,
         CGDisplayModeGetIOFlags, CGDisplayModeGetPixelHeight, CGDisplayModeGetPixelWidth,
+        CGDisplayModeGetRefreshRate,
     };
     use core_graphics::sys::CGDisplayModeRef;
     use std::{ffi::c_void, ptr};
@@ -202,22 +228,32 @@ mod platform {
         ) -> CFDictionaryRef;
     }
 
-    /// The pixel size of the display's default mode.
-    pub fn preferred_size(display_name: &str) -> Option<(u32, u32)> {
+    /// The display's default mode.
+    pub fn preferred_mode(display_name: &str) -> Option<Mode> {
         with_default_mode(display_id(display_name).ok()?, |mode| unsafe {
-            (
-                CGDisplayModeGetPixelWidth(mode) as u32,
-                CGDisplayModeGetPixelHeight(mode) as u32,
-            )
+            Mode {
+                width: CGDisplayModeGetPixelWidth(mode) as u32,
+                height: CGDisplayModeGetPixelHeight(mode) as u32,
+                refresh: CGDisplayModeGetRefreshRate(mode).round() as u32,
+            }
         })
         .ok()
     }
 
-    /// Sets the display's default mode, which `preferred_size` found to
-    /// have this size. Permanently: macOS then gives the monitor this mode
-    /// when it sees it again, and each change of a display's mode costs
-    /// macOS, so the next presentations change nothing.
-    pub fn set_mode(display_name: &str, _size: (u32, u32)) -> Result<(), Box<dyn Error>> {
+    pub fn current_mode(display_name: &str) -> Option<Mode> {
+        let mode = CGDisplay::new(display_id(display_name).ok()?).display_mode()?;
+        Some(Mode {
+            width: mode.pixel_width() as u32,
+            height: mode.pixel_height() as u32,
+            refresh: mode.refresh_rate().round() as u32,
+        })
+    }
+
+    /// Sets the display's default mode, which `preferred_mode` returned.
+    /// Permanently: macOS then gives the monitor this mode when it sees it
+    /// again, and each change of a display's mode costs macOS, so the next
+    /// presentations change nothing.
+    pub fn set_mode(display_name: &str, _mode: Mode) -> Result<(), Box<dyn Error>> {
         let display = CGDisplay::new(display_id(display_name)?);
         with_default_mode(display.id, |mode| {
             let config = display
@@ -345,47 +381,84 @@ mod platform {
     use std::{ffi::c_void, mem, ptr};
     use winapi::um::{
         wingdi::{
-            DEVMODEW, DM_PELSHEIGHT, DM_PELSWIDTH, SDC_APPLY, SDC_TOPOLOGY_CLONE,
-            SDC_TOPOLOGY_EXTEND,
+            DEVMODEW, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, SDC_APPLY,
+            SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND,
         },
         winuser::{
-            ChangeDisplaySettingsExW, GetSystemMetrics, CDS_UPDATEREGISTRY, DISP_CHANGE_SUCCESSFUL,
-            SM_CMONITORS,
+            ChangeDisplaySettingsExW, EnumDisplaySettingsExW, GetSystemMetrics, CDS_UPDATEREGISTRY,
+            DISP_CHANGE_SUCCESSFUL, ENUM_CURRENT_SETTINGS, SM_CMONITORS,
         },
     };
 
     pub const SETS_MODE: bool = true;
 
-    /// The size of the mode that Windows reads as preferred from the EDID
-    /// of the KVM's monitor on this display. None while the display also
-    /// shows on another monitor: a cloned desktop has one mode for both.
-    pub fn preferred_size(display_name: &str) -> Option<(u32, u32)> {
+    /// The mode that Windows reads as preferred from the EDID of the KVM's
+    /// monitor on this display, at the highest refresh rate up to the
+    /// preferred one that the graphics card offers for that size. None while
+    /// the display also shows on another monitor: a cloned desktop has one
+    /// mode for both.
+    pub fn preferred_mode(display_name: &str) -> Option<Mode> {
         let paths = select::windows::active_paths();
         let mut shown = paths
             .iter()
             .filter(|path| select::windows::source_name(path).as_deref() == Some(display_name));
-        match (shown.next(), shown.next()) {
-            (Some(path), None) if select::windows::is_kvm_target(path) => {
-                select::windows::preferred_size(path)
-            }
-            _ => None,
-        }
+        let path = match (shown.next(), shown.next()) {
+            (Some(path), None) if select::windows::is_kvm_target(path) => path,
+            _ => return None,
+        };
+        let (width, height, preferred) = select::windows::preferred_mode(path)?;
+        let refresh = (0..)
+            .map_while(|index| listed_mode(display_name, index))
+            .filter(|mode| (mode.width, mode.height) == (width, height))
+            .map(|mode| mode.refresh)
+            .filter(|&refresh| refresh <= preferred)
+            .max()?;
+        Some(Mode {
+            width,
+            height,
+            refresh,
+        })
     }
 
-    /// Sets the size and keeps the other properties of the mode. Stored in
-    /// the registry: Windows then gives the monitor this mode when it sees
-    /// it again.
-    pub fn set_mode(display_name: &str, (width, height): (u32, u32)) -> Result<(), Box<dyn Error>> {
-        let device: Vec<u16> = display_name.encode_utf16().chain([0]).collect();
+    pub fn current_mode(display_name: &str) -> Option<Mode> {
+        listed_mode(display_name, ENUM_CURRENT_SETTINGS)
+    }
+
+    fn listed_mode(display_name: &str, index: u32) -> Option<Mode> {
+        let mut mode = devmode();
+        let found = unsafe {
+            EnumDisplaySettingsExW(device_name(display_name).as_ptr(), index, &mut mode, 0)
+        };
+        (found != 0).then_some(Mode {
+            width: mode.dmPelsWidth,
+            height: mode.dmPelsHeight,
+            refresh: mode.dmDisplayFrequency,
+        })
+    }
+
+    fn device_name(display_name: &str) -> Vec<u16> {
+        display_name.encode_utf16().chain([0]).collect()
+    }
+
+    fn devmode() -> DEVMODEW {
         let mut mode: DEVMODEW = unsafe { mem::zeroed() };
         mode.dmSize = mem::size_of::<DEVMODEW>() as u16;
-        mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
-        mode.dmPelsWidth = width;
-        mode.dmPelsHeight = height;
+        mode
+    }
+
+    /// Sets the size and the refresh rate and keeps the other properties of
+    /// the mode. Stored in the registry: Windows then gives the monitor this
+    /// mode when it sees it again.
+    pub fn set_mode(display_name: &str, mode: Mode) -> Result<(), Box<dyn Error>> {
+        let mut settings = devmode();
+        settings.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+        settings.dmPelsWidth = mode.width;
+        settings.dmPelsHeight = mode.height;
+        settings.dmDisplayFrequency = mode.refresh;
         let status = unsafe {
             ChangeDisplaySettingsExW(
-                device.as_ptr(),
-                &mut mode,
+                device_name(display_name).as_ptr(),
+                &mut settings,
                 ptr::null_mut(),
                 CDS_UPDATEREGISTRY,
                 ptr::null_mut(),
