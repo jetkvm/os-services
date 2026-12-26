@@ -548,7 +548,7 @@ pub struct AccessibilityRequest {
 }
 
 /// video.schedule: when the KVM wants frames.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct VideoSchedule {
     /// The time between two captures; 0 ends the schedule.
     pub period_us: u32,

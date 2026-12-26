@@ -48,6 +48,7 @@ impl Schedule {
         } else {
             next + shift
         };
+        let next = next.min(now + period * 2);
         self.grid = Some(Grid { period, next });
     }
 
@@ -124,11 +125,21 @@ mod tests {
             start + Duration::from_micros(7_000)
         );
         // A shift by one period leaves out one frame.
-        schedule.set(wanted(10_000), start);
+        schedule.set(wanted(10_000), start + Duration::from_micros(7_000));
         assert_eq!(
             schedule.take(start).unwrap().at,
             start + Duration::from_micros(27_000)
         );
+    }
+
+    #[test]
+    fn shifts_that_arrive_together_do_not_add_up() {
+        let start = Instant::now();
+        let mut schedule = schedule(start);
+        for _ in 0..50 {
+            schedule.set(wanted(10_000), start);
+        }
+        assert_eq!(schedule.take(start).unwrap().at, start + PERIOD * 2);
     }
 
     #[test]
