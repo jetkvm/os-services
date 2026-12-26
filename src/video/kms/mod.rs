@@ -421,6 +421,7 @@ impl Pipeline for KmsPipeline {
     /// Drops the capture, and with it the scanout, before the KVM pulls the
     /// display.
     fn stop(&mut self) {
+        self.schedule = Schedule::default();
         self.live = None;
         self.frame_deadline = None;
         self.snapshots.stream_stopped();
@@ -718,6 +719,17 @@ mod tests {
             wire_log.try_iter().collect::<Vec<_>>(),
             vec![codec::video_status(&status).unwrap()]
         );
+    }
+
+    #[test]
+    fn a_stopped_pipeline_has_no_schedule() {
+        let mut pipeline = KmsPipeline::new(FailureSlot::default());
+        pipeline.set_schedule(VideoSchedule {
+            period_us: 10_000,
+            shift_us: 0,
+        });
+        pipeline.stop();
+        assert_eq!(pipeline.schedule.take(Instant::now()), None);
     }
 
     /// A refusal leaves the stream to the replacement encoder, which

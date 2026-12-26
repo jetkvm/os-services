@@ -207,6 +207,9 @@ impl Wire {
         keyframe: bool,
         parameter_sets: bool,
     ) -> Result<(), WorkerFailure> {
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let written = self
             .tx
             .send_frame(unit, capture_us, keyframe, parameter_sets);
@@ -705,5 +708,50 @@ impl Wire {
             queued_output,
         };
         (wire, replier)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// The OUT endpoint as the test sees it: the capture time of each frame.
+    struct Frames {
+        sent: mpsc::Sender<u64>,
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl Transmit for Frames {
+        fn cancellation(&self) -> &Arc<AtomicBool> {
+            &self.cancelled
+        }
+
+        fn send(&mut self, _: &codec::Message) -> Result<(), Box<dyn Error>> {
+            Ok(())
+        }
+
+        fn send_frame(
+            &mut self,
+            _: &[u8],
+            capture_us: u64,
+            _: bool,
+            _: bool,
+        ) -> Result<(), Box<dyn Error>> {
+            self.sent.send(capture_us)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_frame_captured_while_the_session_closes_at_once_is_not_sent() {
+        let (sent, frames) = mpsc::channel();
+        let (mut wire, _replier) = Wire::with_replier(Frames {
+            sent,
+            cancelled: Arc::default(),
+        });
+        assert!(wire.write_access_unit(&[0], 1, true, true).is_ok());
+        wire.closing.store(true, Ordering::Release);
+        assert!(wire.write_access_unit(&[0], 2, false, false).is_ok());
+        assert_eq!(frames.try_iter().collect::<Vec<_>>(), [1]);
     }
 }
