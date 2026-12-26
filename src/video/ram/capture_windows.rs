@@ -15,8 +15,11 @@ use super::{
     dxgi::{Capturer, Grab},
     FrameClock, FrameJob,
 };
+use crate::protocol::VideoSchedule;
 use crate::session::worker::Worker;
-use crate::video::{display::Display, nv12::Nv12Layout, Captured, Configured, FRAME_INTERVAL};
+use crate::video::{
+    display::Display, nv12::Nv12Layout, schedule::Schedule, Captured, Configured, FRAME_INTERVAL,
+};
 use std::{
     error::Error,
     time::{Duration, Instant},
@@ -65,6 +68,7 @@ pub struct Source {
     keyframe_pending: bool,
     last_fresh_capture: Instant,
     fresh_this_pass: bool,
+    schedule: Schedule,
 }
 
 impl Source {
@@ -84,6 +88,7 @@ impl Source {
             keyframe_pending: false,
             last_fresh_capture: Instant::now(),
             fresh_this_pass: false,
+            schedule: Schedule::default(),
         };
         source.reopen(display)?;
         Ok(source)
@@ -147,6 +152,11 @@ impl Source {
         self.keyframe_pending = true;
     }
 
+    /// The pipeline captures in this thread, so the schedule stays here.
+    pub fn set_schedule(&mut self, schedule: VideoSchedule, _worker: &Worker) {
+        self.schedule.set(schedule, Instant::now());
+    }
+
     /// A new encoder stream needs a current frame even when DXGI reports no
     /// damage, so capture takes one full GDI frame and moves to a new DXGI
     /// capturer from there. A pending DXGI retry waits for that frame too:
@@ -164,7 +174,8 @@ impl Source {
         Ok(())
     }
 
-    /// One capture pass; the capturer blocks for up to one frame interval.
+    /// One capture pass; it waits for the schedule, or the capturer blocks
+    /// for up to one frame interval.
     pub fn next(&mut self, worker: &Worker) -> Result<Captured, Box<dyn Error>> {
         // Out of `self` for the pass, so the capturer can write into the
         // cached frame.
@@ -180,10 +191,18 @@ impl Source {
         worker: &Worker,
     ) -> Result<Captured, Box<dyn Error>> {
         self.fresh_this_pass = false;
+        let window = self.schedule.wait();
+        if window.is_some() {
+            capturer.frame_due();
+        }
         let started = Instant::now();
         let layout = self.layout();
         let grabbed = capturer
-            .frame(FRAME_INTERVAL, &layout, &mut self.last_frame)
+            .frame(
+                window.unwrap_or(FRAME_INTERVAL),
+                &layout,
+                &mut self.last_frame,
+            )
             .map_err(|err| format!("capture failed: {err}"))?;
         self.pointer_in_frame = capturer.pointer_in_frame();
         let (capture_us, capture_wait) = self.clock.pass(started);

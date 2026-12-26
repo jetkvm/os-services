@@ -166,6 +166,7 @@ fn serve_video(
         worker.register(Registration::Video(protocol::VideoCapabilities {
             sets_display_mode: link.sets_display_mode(),
             snapshot: link.offers_snapshot(),
+            schedule: link.offers_schedule(),
             ..found.capabilities
         }));
         let Some(config) = wait_for_video_config(worker, link)? else {

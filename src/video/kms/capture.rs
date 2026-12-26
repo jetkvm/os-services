@@ -6,10 +6,12 @@
 
 use crate::protocol::VideoCodec;
 use crate::video::display::{find_online, Display, DisplaySelector};
+use crate::video::schedule::Slot;
 use std::ffi::{c_void, CStr, CString};
 use std::fmt;
 use std::os::raw::c_char;
 use std::path::Path;
+use std::time::Instant;
 
 type PacketCallback = extern "C" fn(*const u8, i32, i32, u64, *const c_void);
 
@@ -27,6 +29,7 @@ extern "C" {
         -> i32;
     fn kms_vaapi_dimensions(handle: *mut c_void, width: *mut i32, height: *mut i32) -> i32;
     fn kms_vaapi_set_rate(handle: *mut c_void, framerate: i32, kbs: i32) -> i32;
+    fn kms_vaapi_set_slot(handle: *mut c_void, delay_us: u32, window_us: u32);
     fn kms_vaapi_next(
         handle: *mut c_void,
         callback: PacketCallback,
@@ -48,6 +51,7 @@ extern "C" {
     ) -> *mut c_void;
     fn kms_nvenc_dimensions(handle: *mut c_void, width: *mut i32, height: *mut i32) -> i32;
     fn kms_nvenc_set_rate(handle: *mut c_void, framerate: i32, kbs: i32) -> i32;
+    fn kms_nvenc_set_slot(handle: *mut c_void, delay_us: u32, window_us: u32);
     fn kms_nvenc_next(
         handle: *mut c_void,
         callback: PacketCallback,
@@ -68,6 +72,7 @@ struct Functions {
     dimensions: unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> i32,
     snapshot_dimensions: unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> i32,
     set_rate: unsafe extern "C" fn(*mut c_void, i32, i32) -> i32,
+    set_slot: unsafe extern "C" fn(*mut c_void, u32, u32),
     next: unsafe extern "C" fn(*mut c_void, PacketCallback, *const c_void, i32) -> i32,
     snapshot: unsafe extern "C" fn(*mut c_void, *mut u8, usize, i32) -> i32,
     encoder_name: unsafe extern "C" fn(*mut c_void) -> *const c_char,
@@ -79,6 +84,7 @@ const VAAPI: Functions = Functions {
     dimensions: kms_vaapi_dimensions,
     snapshot_dimensions: kms_vaapi_snapshot_dimensions,
     set_rate: kms_vaapi_set_rate,
+    set_slot: kms_vaapi_set_slot,
     next: kms_vaapi_next,
     snapshot: kms_vaapi_snapshot,
     encoder_name: kms_vaapi_encoder_name,
@@ -90,6 +96,7 @@ const NVENC: Functions = Functions {
     dimensions: kms_nvenc_dimensions,
     snapshot_dimensions: kms_nvenc_dimensions,
     set_rate: kms_nvenc_set_rate,
+    set_slot: kms_nvenc_set_slot,
     next: kms_nvenc_next,
     snapshot: kms_nvenc_snapshot,
     encoder_name: kms_nvenc_encoder_name,
@@ -321,6 +328,20 @@ impl KmsEncoder {
     /// its stream. False when the encoder cannot change them in place.
     pub fn set_rate(&mut self, framerate: i32, kbps: i32) -> bool {
         unsafe { (self.functions.set_rate)(self.handle, framerate, kbps) == 0 }
+    }
+
+    /// The next pull waits for `slot`. It is idle when the slot has no new
+    /// picture.
+    pub fn set_slot(&mut self, slot: Slot) {
+        let now = Instant::now();
+        let delay = slot.at.saturating_duration_since(now);
+        unsafe {
+            (self.functions.set_slot)(
+                self.handle,
+                delay.as_micros() as u32,
+                slot.window(now).as_micros() as u32,
+            )
+        }
     }
 
     /// Pulls one scanout frame and encodes it; `callback` receives each

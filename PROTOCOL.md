@@ -188,6 +188,7 @@ The KVM owns the session policy, and the sender has none of its own. The KVM sen
 | `clipboard_primary` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 2 of `flags` in `clipboard.capabilities` (see [Clipboard service](#clipboard-service)). |
 | `accessibility_enabled` | boolean | Optional. False if it is not present. The accessibility service is allowed (see [Accessibility service](#accessibility-service)). |
 | `video_snapshot` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 3 of `codec_flags` in `video.capabilities` (see [`video.snapshot` and `video.image`](#videosnapshot-and-videoimage)). |
+| `video_schedule` | boolean | Optional. False if it is not present. It does not change during a session. If it is true, the KVM accepts bit 4 of `codec_flags` in `video.capabilities` (see [`video.schedule`](#videoschedule)). |
 
 `terminal_enabled`, `files_enabled` and `capture_display` are required. The sender ignores unknown members, and applies each change immediately:
 
@@ -246,12 +247,13 @@ The video service streams the target's display as H.264 or H.265. The KVM sends 
 | 6 | `video.request_keyframe` | KVM to sender | Ask for a keyframe. Empty payload. |
 | 7 | `video.snapshot` | KVM to sender | Ask for a still image of the stream. |
 | 8 | `video.image` | Sender to KVM | The image, in one or more messages. |
+| 9 | `video.schedule` | KVM to sender | The times at which the sender captures. |
 
 ### `video.capabilities`
 
 | Offset | Size | Field | Description |
 |---:|---:|---|---|
-| 0 | 4 | `codec_flags` | Bit 0: H.264. Always set when video registers. Bit 1: H.265. Bit 2: the sender sets the mode of the KVM display. Set bit 2 only if `display_mode_by_sender` is true in `session.config`. Bit 3: the sender answers `video.snapshot`. Set bit 3 only if `video_snapshot` is true in `session.config`. Other bits are zero. |
+| 0 | 4 | `codec_flags` | Bit 0: H.264. Always set when video registers. Bit 1: H.265. Bit 2: the sender sets the mode of the KVM display. Set bit 2 only if `display_mode_by_sender` is true in `session.config`. Bit 3: the sender answers `video.snapshot`. Set bit 3 only if `video_snapshot` is true in `session.config`. Bit 4: the sender follows `video.schedule`. Set bit 4 only if `video_schedule` is true in `session.config`. Other bits are zero. |
 | 4 | 4 | `max_width` | Largest width. |
 | 8 | 4 | `max_height` | Largest height. |
 | 12 | 4 | `max_fps` | Largest frame-rate limit. |
@@ -408,6 +410,22 @@ A snapshot is a still image of the stream. The KVM asks for one when it needs a 
 - The sender answers each request with one or more `video.image` messages that have the same `request_id`. Each message except the last one has the more bit. All messages of one answer are equal in every other field before `data`. The `data` fields, in order, are the image. The area in the answer is the area of the request, or the full frame for an area of four zeros. An answer with a status other than OK is one message without `data`, and its fields after `reserved` are zero.
 - The sender answers Unavailable while the last `video.status` is disabled, and for a request that waits when the stream stops.
 - The sender does one snapshot at a time. The KVM stops waiting 5 seconds after the end of `settle_ms`, and ignores a late answer.
+
+### `video.schedule`
+
+The KVM asks for one frame in each refresh of the viewer's screen. The viewer measures when the frames arrive, and moves the capture times until each frame arrives a short time after a refresh.
+
+| Offset | Size | Field | Description |
+|---:|---:|---|---|
+| 0 | 4 | `period_us` | Time between two captures, in microseconds: 8,000 to 100,000. Zero ends the schedule. |
+| 4 | 4 | `shift_us` | Signed. Moves the next capture and all captures after it by this time, once. Positive is later. Its size is at most `period_us`. |
+
+- The sender sets bit 4 of `codec_flags` only if `video_schedule` is true in `session.config`. The KVM sends `video.schedule` only to a sender that set bit 4. Another sender ignores the message.
+- Without a schedule, the sender captures at its own times. The schedule ends when `enabled` becomes 0 and when the sender withdraws video.
+- The first message with a period starts the schedule. Each later message replaces the period and applies its shift to the capture times that are in use. A shift of one full period leaves out one frame. The next capture is never more than two periods away, also when many shifts arrive together.
+- At each capture time, the sender takes the newest picture. If the picture did not change, the sender can wait a part of the period for a new one. A frame after that part belongs to the next capture time.
+- The KVM keeps the period within `maximum_fps`. It sends the period again, with a shift of zero, after an enabled `video.status` that starts a new stream.
+- The schedule does not change the rule for the frames of a still picture.
 
 ### Stream boundaries and keyframes
 

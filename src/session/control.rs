@@ -180,6 +180,8 @@ pub struct ControlLink<'a> {
     /// The KVM said at the session's start that it takes the snapshot flag
     /// in video.capabilities.
     video_snapshot: bool,
+    /// The same for the schedule flag.
+    video_schedule: bool,
     deferred: VecDeque<ControlRecord>,
     /// The KVM answers the clipboard registration with its setting.
     clipboard_enabled: bool,
@@ -216,6 +218,7 @@ impl<'a> ControlLink<'a> {
             capture_display: capture_display(settings),
             sets_display_mode: crate::video::display::SETS_MODE && settings.display_mode_by_sender,
             video_snapshot: settings.video_snapshot,
+            video_schedule: settings.video_schedule,
             capture_stop,
             deferred: VecDeque::new(),
             clipboard_enabled: false,
@@ -283,6 +286,11 @@ impl<'a> ControlLink<'a> {
     /// session.config said that it knows the flag.
     pub fn offers_snapshot(&self) -> bool {
         self.video_snapshot
+    }
+
+    /// Whether the sender tells this KVM that it follows video.schedule.
+    pub fn offers_schedule(&self) -> bool {
+        self.video_schedule
     }
 
     /// The display the user picked in the KVM's web UI, if any.
@@ -388,6 +396,7 @@ impl<'a> ControlLink<'a> {
             record if record.is_terminal() => self.terminals.handle(record, replies),
             // A KVM that did not ask for snapshots does not know the answer.
             ControlRecord::VideoSnapshot(_) if !self.video_snapshot => {}
+            ControlRecord::VideoSchedule(_) if !self.video_schedule => {}
             ControlRecord::VideoSnapshot(request) => worker.snapshot(request),
             ControlRecord::AccessibilityGet(request) => {
                 let replier = worker.replier();
@@ -710,6 +719,27 @@ mod tests {
                 );
             });
             assert!(link.deferred.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_stream_gets_a_schedule_only_if_the_kvm_agreed_to_it() {
+        let (written, _wire) = mpsc::channel();
+        let worker = Worker::spawn(Recorder {
+            written,
+            cancelled: Arc::default(),
+        });
+        let shutdown = AtomicBool::new(false);
+        let mut stop = CaptureStop::default();
+        let (_kvm, mut link) = test_link("schedule", &shutdown, &mut stop);
+        let schedule = ControlRecord::VideoSchedule(crate::protocol::VideoSchedule {
+            period_us: 10_000,
+            shift_us: 0,
+        });
+        for agreed in [false, true] {
+            link.video_schedule = agreed;
+            link.handle(schedule.clone(), &worker, &mut Vec::new());
+            assert_eq!(!link.deferred.is_empty(), agreed);
         }
     }
 

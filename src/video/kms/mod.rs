@@ -11,12 +11,13 @@ pub use capture::{h265_enabled, probe, Backend, CaptureTarget, KmsFailure, Probe
 use super::{
     annex_b::unit_has_parameter_sets,
     display::Display,
+    schedule::Schedule,
     snapshot::{Picture, Snapshots},
     telemetry::{FrameSample, StageWindow},
     within_idr_holdoff, Captured, Configured, EncoderRequest, FramePacer, Pipeline, QualityTarget,
     FIRST_FRAME_TIMEOUT,
 };
-use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig};
+use crate::protocol::{SnapshotRequest, VideoCodec, VideoConfig, VideoSchedule};
 use crate::session::worker::{FailureSlot, ServiceReplier, Wire, Worker, WorkerFailure};
 use capture::{KmsEncoder, Pull};
 use std::{
@@ -79,6 +80,7 @@ pub struct KmsPipeline {
     stages: StageWindow,
     snapshots: Snapshots,
     samples: Samples,
+    schedule: Schedule,
 }
 
 impl KmsPipeline {
@@ -97,7 +99,12 @@ impl KmsPipeline {
             stages: StageWindow::new(),
             snapshots: Snapshots::new(),
             samples: Samples::default(),
+            schedule: Schedule::default(),
         }
+    }
+
+    pub fn set_schedule(&mut self, schedule: VideoSchedule) {
+        self.schedule.set(schedule, Instant::now());
     }
 
     /// Announces the stream a new capture produces and makes it the live
@@ -213,6 +220,9 @@ impl KmsPipeline {
 
     /// Pulls one frame and writes its access units.
     fn pull(&mut self, live: &mut Live, wire: &mut Wire) -> (Pull, Written) {
+        if let Some(slot) = self.schedule.take(Instant::now()) {
+            live.capture.set_slot(slot);
+        }
         let codec = self.codec;
         let mut written = Written::default();
         let pull = live.capture.next(self.force_idr, |unit, key, pts_us| {
@@ -411,6 +421,7 @@ impl Pipeline for KmsPipeline {
     /// Drops the capture, and with it the scanout, before the KVM pulls the
     /// display.
     fn stop(&mut self) {
+        self.schedule = Schedule::default();
         self.live = None;
         self.frame_deadline = None;
         self.snapshots.stream_stopped();
@@ -571,6 +582,10 @@ impl Source {
 
     pub fn keyframe_requested(&mut self) {}
 
+    pub fn set_schedule(&mut self, schedule: VideoSchedule, worker: &Worker) {
+        worker.set_schedule(schedule);
+    }
+
     pub fn stream_reset(&mut self) -> Result<(), Box<dyn Error>> {
         Ok(())
     }
@@ -704,6 +719,17 @@ mod tests {
             wire_log.try_iter().collect::<Vec<_>>(),
             vec![codec::video_status(&status).unwrap()]
         );
+    }
+
+    #[test]
+    fn a_stopped_pipeline_has_no_schedule() {
+        let mut pipeline = KmsPipeline::new(FailureSlot::default());
+        pipeline.set_schedule(VideoSchedule {
+            period_us: 10_000,
+            shift_us: 0,
+        });
+        pipeline.stop();
+        assert_eq!(pipeline.schedule.take(Instant::now()), None);
     }
 
     /// A refusal leaves the stream to the replacement encoder, which

@@ -15,6 +15,7 @@ pub mod missing_encoder;
 pub(crate) mod nv12;
 #[cfg(not(target_os = "linux"))]
 pub mod ram;
+pub mod schedule;
 pub mod snapshot;
 pub mod stream;
 pub mod telemetry;

@@ -5,6 +5,10 @@
 use super::*;
 use std::io;
 
+/// The shortest and the longest period of video.schedule.
+const MIN_PERIOD_US: u32 = 8_000;
+const MAX_PERIOD_US: u32 = 100_000;
+
 /// One message: the envelope fields and the payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Message {
@@ -117,7 +121,8 @@ fn video_capabilities(capabilities: &VideoCapabilities) -> io::Result<Message> {
     let codec_flags = 1
         | u32::from(capabilities.h265) << 1
         | u32::from(capabilities.sets_display_mode) << 2
-        | u32::from(capabilities.snapshot) << 3;
+        | u32::from(capabilities.snapshot) << 3
+        | u32::from(capabilities.schedule) << 4;
     let mut payload = Vec::with_capacity(16);
     for value in [
         codec_flags,
@@ -422,6 +427,7 @@ pub fn decode(message: &Message) -> io::Result<Option<ControlRecord>> {
         }
         (VIDEO_SERVICE, VIDEO_CONFIG) => ControlRecord::Config(video_config(payload)?),
         (VIDEO_SERVICE, VIDEO_SNAPSHOT) => ControlRecord::VideoSnapshot(video_snapshot(payload)?),
+        (VIDEO_SERVICE, VIDEO_SCHEDULE) => ControlRecord::VideoSchedule(video_schedule(payload)?),
         (SESSION_SERVICE, SESSION_CONFIG) => ControlRecord::SessionConfig(
             serde_json::from_slice(payload).map_err(|err| invalid(err.to_string()))?,
         ),
@@ -554,6 +560,27 @@ fn video_snapshot(payload: &[u8]) -> io::Result<SnapshotRequest> {
         max_size: (fields.u16()?, fields.u16()?),
         settle_ms: fields.u16()?,
     })
+}
+
+fn video_schedule(payload: &[u8]) -> io::Result<VideoSchedule> {
+    if payload.len() != 8 {
+        return Err(invalid("invalid video.schedule payload length"));
+    }
+    let mut fields = Fields::new(payload);
+    let schedule = VideoSchedule {
+        period_us: fields.u32()?,
+        shift_us: fields.u32()?.cast_signed(),
+    };
+    let VideoSchedule {
+        period_us,
+        shift_us,
+    } = schedule;
+    if (period_us != 0 && !(MIN_PERIOD_US..=MAX_PERIOD_US).contains(&period_us))
+        || shift_us.unsigned_abs() > period_us
+    {
+        return Err(invalid("invalid video.schedule"));
+    }
+    Ok(schedule)
 }
 
 fn clipboard_request(kind: u16, payload: &[u8]) -> io::Result<Option<ControlRecord>> {
@@ -1045,21 +1072,25 @@ mod tests {
         };
         let policy = r#""terminal_enabled":true,"files_enabled":false,"capture_display":"""#;
         let old = config(&format!("{{{policy}}}"));
-        assert!(!old.video_snapshot && !old.accessibility_enabled);
+        assert!(!old.video_snapshot && !old.video_schedule && !old.accessibility_enabled);
         let new = config(&format!(
-            r#"{{{policy},"video_snapshot":true,"accessibility_enabled":true}}"#
+            r#"{{{policy},"video_snapshot":true,"video_schedule":true,"accessibility_enabled":true}}"#
         ));
-        assert!(new.video_snapshot && new.accessibility_enabled);
+        assert!(new.video_snapshot && new.video_schedule && new.accessibility_enabled);
 
-        let flags = |snapshot| {
+        let flags = |snapshot, schedule| {
             let capabilities = VideoCapabilities {
                 snapshot,
+                schedule,
                 ..VideoCapabilities::new(false)
             };
             let video = registration(&Registration::Video(capabilities)).unwrap();
             u32::from_le_bytes(video.payload[..4].try_into().unwrap())
         };
-        assert_eq!((flags(false), flags(true)), (1, 9));
+        assert_eq!(
+            [flags(false, false), flags(true, false), flags(false, true)],
+            [1, 9, 17]
+        );
     }
 
     #[test]
@@ -1315,6 +1346,25 @@ mod tests {
             record(ACCESSIBILITY_SERVICE, ACCESSIBILITY_TREE, &[]).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn reads_a_video_schedule_whose_shift_is_within_a_period() {
+        let read = |period: u32, shift: i32| {
+            let payload = [period.to_le_bytes(), shift.to_le_bytes()].concat();
+            record(VIDEO_SERVICE, VIDEO_SCHEDULE, &payload)
+        };
+        assert_eq!(
+            read(16_667, -2_500).unwrap(),
+            Some(ControlRecord::VideoSchedule(VideoSchedule {
+                period_us: 16_667,
+                shift_us: -2_500,
+            }))
+        );
+        assert!(read(0, 0).is_ok());
+        for (period, shift) in [(0, 1), (16_667, 16_668), (16_667, i32::MIN), (7_999, 0)] {
+            assert!(read(period, shift).is_err(), "{period} {shift}");
+        }
     }
 
     #[test]

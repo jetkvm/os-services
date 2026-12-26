@@ -367,6 +367,10 @@ int32_t kms_nvenc_set_rate(void *handle, int32_t framerate, int32_t kbs) {
   return 0;
 }
 
+void kms_nvenc_set_slot(void *handle, uint32_t delay_us, uint32_t window_us) {
+  static_cast<NvencPipeline *>(handle)->capture.set_slot(delay_us, window_us);
+}
+
 int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
                        const void *obj, int32_t force_idr) {
   auto self = static_cast<NvencPipeline *>(handle);

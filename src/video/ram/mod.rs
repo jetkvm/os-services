@@ -247,11 +247,14 @@ impl RamPipeline {
             return true;
         };
         let now = Instant::now();
-        if self.next_emit.is_some_and(|next| now < next) {
+        let interval = Duration::from_nanos(1_000_000_000 / cap);
+        // Frames that come at the cap's own rate are now and then a little
+        // early.
+        if self.next_emit.is_some_and(|next| now + interval / 4 < next) {
             self.stages.record_capped(job.capture_wait);
             return false;
         }
-        let scheduled = self.next_emit.unwrap_or(now) + Duration::from_nanos(1_000_000_000 / cap);
+        let scheduled = self.next_emit.unwrap_or(now) + interval;
         self.next_emit = Some(scheduled.max(now));
         true
     }

@@ -6,7 +6,7 @@ use super::{
     display::{self, describe, Display, DisplaySelector},
     Captured, Configured, EncoderRequest, Source, FPS,
 };
-use crate::protocol::{ControlRecord, VideoConfig};
+use crate::protocol::{ControlRecord, VideoConfig, VideoSchedule};
 use crate::session::{control::ControlLink, log_startup, worker::Worker};
 use std::{
     error::Error,
@@ -251,7 +251,12 @@ impl VideoStream<'_, '_> {
                 self.worker.request_keyframe();
                 self.source.keyframe_requested();
             }
+            Some(ControlRecord::VideoSchedule(schedule)) => {
+                self.source.set_schedule(schedule, self.worker);
+            }
             Some(ControlRecord::Config(config)) if !config.video_enabled => {
+                self.source
+                    .set_schedule(VideoSchedule::default(), self.worker);
                 #[cfg(target_os = "macos")]
                 {
                     self.link.capture_stop.pending = Some(self.source.pause());
