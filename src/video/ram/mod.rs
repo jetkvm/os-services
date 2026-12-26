@@ -149,20 +149,33 @@ impl FrameMailbox {
         self.available.notify_one();
     }
 
-    /// The next frame, or None when none arrives within `timeout` or a
-    /// command was queued.
-    fn pop_timeout(&self, timeout: Duration) -> Option<FrameJob> {
+    /// The newest frame once encoding is eligible. Leave a frame in the
+    /// mailbox during a rate-limit interval so a newer frame can replace it.
+    fn pop_timeout(&self, timeout: Duration, ready_at: Option<Instant>) -> Option<FrameJob> {
         let slot = self.slot.lock().unwrap();
+        let ready = || ready_at.is_none_or(|at| Instant::now() >= at);
+        let wait = ready_at.map_or(timeout, |at| {
+            let until_ready = at.saturating_duration_since(Instant::now());
+            if until_ready.is_zero() {
+                timeout
+            } else {
+                timeout.min(until_ready)
+            }
+        });
         // A condition variable can wake before the timeout with nothing to
         // report; only a frame or a wake ends the wait early.
         let (mut slot, _) = self
             .available
-            .wait_timeout_while(slot, timeout, |slot| {
-                slot.is_none() && !self.woken.load(Ordering::Relaxed)
+            .wait_timeout_while(slot, wait, |slot| {
+                (slot.is_none() || !ready()) && !self.woken.load(Ordering::Relaxed)
             })
             .unwrap();
         self.woken.store(false, Ordering::Relaxed);
-        slot.take()
+        if ready() {
+            slot.take()
+        } else {
+            None
+        }
     }
 
     /// A recycled NV12 buffer, or a new empty one.
@@ -452,7 +465,13 @@ impl Pipeline for RamPipeline {
                 .due_in()
                 .map_or(FRAME_WAIT, |due| due.min(FRAME_WAIT))
         };
-        match self.frames.pop_timeout(wait) {
+        // ScreenCaptureKit can stop delivering frames as soon as motion
+        // ends. Keep the last picture until its Intel encode slot opens
+        // instead of dropping it and waiting for the idle repeat.
+        let ready_at = self
+            .next_emit
+            .filter(|_| ffmpeg::limits_intel_h264(self.codec));
+        match self.frames.pop_timeout(wait, ready_at) {
             None => wire.ping_if_due(),
             Some(job) => {
                 self.encode(&job, wire);
@@ -479,12 +498,40 @@ mod tests {
         let frames = FrameMailbox::default();
         frames.wake();
         let started = Instant::now();
-        assert!(frames.pop_timeout(FRAME_WAIT).is_none());
+        assert!(frames.pop_timeout(FRAME_WAIT, None).is_none());
         let waited = started.elapsed();
         assert!(waited < FRAME_WAIT / 10, "waited {waited:?}");
         // The wake is used up: the next wait runs its course.
         let started = Instant::now();
-        assert!(frames.pop_timeout(Duration::from_millis(20)).is_none());
+        assert!(frames
+            .pop_timeout(Duration::from_millis(20), None)
+            .is_none());
         assert!(started.elapsed() >= Duration::from_millis(20));
+    }
+
+    #[test]
+    fn a_rate_limit_keeps_the_latest_frame_even_if_no_more_arrive() {
+        let frames = FrameMailbox::default();
+        let frame = |capture_us| FrameJob {
+            nv12: Vec::new(),
+            width: 1920,
+            height: 1080,
+            capture_us,
+            capture_wait: Duration::ZERO,
+            convert: Duration::ZERO,
+            fresh: true,
+            keyframe_resend: false,
+        };
+        let future = Instant::now() + FRAME_WAIT;
+        frames.push(frame(1));
+        assert!(frames.pop_timeout(Duration::ZERO, Some(future)).is_none());
+        frames.push(frame(2));
+        frames.wake();
+        assert!(frames.pop_timeout(FRAME_WAIT, Some(future)).is_none());
+
+        let ready = Instant::now() + Duration::from_millis(20);
+        let newest = frames.pop_timeout(FRAME_WAIT, Some(ready)).unwrap();
+        assert!(Instant::now() >= ready);
+        assert_eq!(newest.capture_us, 2);
     }
 }
