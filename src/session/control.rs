@@ -396,6 +396,7 @@ impl<'a> ControlLink<'a> {
             record if record.is_terminal() => self.terminals.handle(record, replies),
             // A KVM that did not ask for snapshots does not know the answer.
             ControlRecord::VideoSnapshot(_) if !self.video_snapshot => {}
+            ControlRecord::VideoSchedule(_) if !self.video_schedule => {}
             ControlRecord::VideoSnapshot(request) => worker.snapshot(request),
             ControlRecord::AccessibilityGet(request) => {
                 let replier = worker.replier();
@@ -718,6 +719,27 @@ mod tests {
                 );
             });
             assert!(link.deferred.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_stream_gets_a_schedule_only_if_the_kvm_agreed_to_it() {
+        let (written, _wire) = mpsc::channel();
+        let worker = Worker::spawn(Recorder {
+            written,
+            cancelled: Arc::default(),
+        });
+        let shutdown = AtomicBool::new(false);
+        let mut stop = CaptureStop::default();
+        let (_kvm, mut link) = test_link("schedule", &shutdown, &mut stop);
+        let schedule = ControlRecord::VideoSchedule(crate::protocol::VideoSchedule {
+            period_us: 10_000,
+            shift_us: 0,
+        });
+        for agreed in [false, true] {
+            link.video_schedule = agreed;
+            link.handle(schedule.clone(), &worker, &mut Vec::new());
+            assert_eq!(!link.deferred.is_empty(), agreed);
         }
     }
 

@@ -54,7 +54,8 @@ pub fn stream_video(
     log_startup(startup, "display_ready");
     let configured = worker.configure(request(selector, width, height, config), link)?;
     log_startup(startup, "encoder_ready");
-    let source = Source::open(display, &configured)?;
+    let mut source = Source::open(display, &configured)?;
+    source.set_schedule(VideoSchedule::default(), worker);
     link.capture_stop.failed = false;
     log_startup(startup, "capturer_ready");
     eprintln!(

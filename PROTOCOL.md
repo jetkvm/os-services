@@ -281,7 +281,7 @@ The video service streams the target's display as H.264 or H.265. The KVM sends 
 
 | Change | Sender action |
 |---|---|
-| `enabled` becomes 0 | Stop capture and the encoder, and end the [schedule](#videoschedule). Then send a disabled `video.status`. |
+| `enabled` becomes 0 | Stop capture and the encoder, then send a disabled `video.status`. |
 | `enabled` becomes 1 | If the sender set bit 2 of `codec_flags`, set the display mode. Capture the display. Send an enabled `video.status` with `stream_reset` 1. |
 | `width`, `height` or `layout` | If the sender set bit 2 of `codec_flags`, set the display mode. Then put the display in position and capture it again. Start a new stream. |
 | `codec` | Create a new encoder. Start a new stream. |
@@ -420,8 +420,8 @@ The KVM asks for one frame in each refresh of the viewer's screen. The viewer me
 | 0 | 4 | `period_us` | Time between two captures, in microseconds: 8,000 to 100,000. Zero ends the schedule. |
 | 4 | 4 | `shift_us` | Signed. Moves the next capture and all captures after it by this time, once. Positive is later. Its size is at most `period_us`. |
 
-- The sender sets bit 4 of `codec_flags` only if `video_schedule` is true in `session.config`. The KVM sends `video.schedule` only to a sender that set bit 4.
-- Without a schedule, the sender captures at its own times.
+- The sender sets bit 4 of `codec_flags` only if `video_schedule` is true in `session.config`. The KVM sends `video.schedule` only to a sender that set bit 4. Another sender ignores the message.
+- Without a schedule, the sender captures at its own times. The schedule ends when `enabled` becomes 0 and when the sender withdraws video.
 - The first message with a period starts the schedule. Each later message replaces the period and applies its shift to the capture times that are in use. A shift of one full period leaves out one frame. The next capture is never more than two periods away, also when many shifts arrive together.
 - At each capture time, the sender takes the newest picture. If the picture did not change, the sender can wait a part of the period for a new one. A frame after that part belongs to the next capture time.
 - The KVM keeps the period within `maximum_fps`. It sends the period again, with a shift of zero, after an enabled `video.status` that starts a new stream.
