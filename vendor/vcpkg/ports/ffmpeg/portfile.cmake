@@ -1,5 +1,5 @@
 # FFmpeg with only the hardware encoders that the service opens, as static
-# release libraries for the x64-windows-static, x64-linux and arm64-osx
+# release libraries for the x64-windows-static, x64-linux, x64-osx and arm64-osx
 # triplets. The build steps follow vcpkg's own FFmpeg port; the component
 # list is this repository's. ../../UPSTREAM.md describes the patches.
 set(VCPKG_BUILD_TYPE release)
@@ -117,16 +117,21 @@ elseif(VCPKG_TARGET_IS_LINUX)
         --enable-filter=hwmap
     )
 elseif(VCPKG_TARGET_IS_OSX)
-    # VideoToolbox only, for Apple Silicon.
+    # VideoToolbox only. Clang's -arch uses x86_64 where vcpkg uses x64.
+    if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+        set(osx_arch "x86_64")
+    else()
+        set(osx_arch "${VCPKG_TARGET_ARCHITECTURE}")
+    endif()
     list(APPEND ffmpeg_options
         --disable-autodetect
         --enable-videotoolbox
         --enable-encoder=h264_videotoolbox
         --enable-encoder=hevc_videotoolbox
         --extra-cflags=-arch
-        --extra-cflags=arm64
+        --extra-cflags=${osx_arch}
         --extra-ldflags=-arch
-        --extra-ldflags=arm64
+        --extra-ldflags=${osx_arch}
     )
 else()
     message(FATAL_ERROR "This port builds FFmpeg for Windows, Linux and macOS only")

@@ -69,8 +69,12 @@ pub fn adopted_size(display_name: &str, config: VideoConfig) -> Option<(usize, u
 
 /// Places the display named `display_name` next to, or as a mirror of, the
 /// primary other display.
-pub fn apply_layout(display_name: &str, config: VideoConfig) -> Result<(), Box<dyn Error>> {
-    platform::apply_layout(display_name, config.layout)
+pub fn apply_layout(
+    display_name: &str,
+    config: VideoConfig,
+    restore_primary: bool,
+) -> Result<(), Box<dyn Error>> {
+    platform::apply_layout(display_name, config.layout, restore_primary)
 }
 
 /// X11 placement through xrandr. GNOME's mutter re-applies its stored layout
@@ -98,7 +102,11 @@ mod platform {
         Ok(())
     }
 
-    pub fn apply_layout(display_name: &str, layout: DisplayLayout) -> Result<(), Box<dyn Error>> {
+    pub fn apply_layout(
+        display_name: &str,
+        layout: DisplayLayout,
+        _restore_primary: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let displays = Display::all()?;
         let Some(reference) = displays
             .iter()
@@ -278,7 +286,11 @@ mod platform {
         result.ok_or_else(|| "macOS marks no default mode of the KVM display".into())
     }
 
-    pub fn apply_layout(display_name: &str, layout: DisplayLayout) -> Result<(), Box<dyn Error>> {
+    pub fn apply_layout(
+        display_name: &str,
+        layout: DisplayLayout,
+        restore_primary: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let target_id = display_name
             .parse::<u32>()
             .map_err(|_| format!("invalid macOS display id: {display_name}"))?;
@@ -288,18 +300,30 @@ mod platform {
         if !active.contains(&target_id) || !select::is_kvm_display(target_id) {
             return Err(format!("{display_name} is not an active KVM display").into());
         }
-        let Some(reference) = active
+        let unmirror = target.mirrors_display() != CGDisplay::null_display().id;
+        let origin = target.bounds().origin;
+        let restore_primary =
+            restore_primary && (!target.is_main() || origin.x != 0.0 || origin.y != 0.0);
+        if layout == DisplayLayout::Extend && !unmirror && !restore_primary {
+            return Ok(());
+        }
+        let others: Vec<_> = active
             .into_iter()
             .filter(|id| *id != target_id)
             .map(CGDisplay::new)
-            .min_by_key(|display| !display.is_main())
-        else {
+            .collect();
+        let Some(reference) = others.iter().min_by_key(|display| !display.is_main()) else {
             return Ok(());
         };
         let config = target
             .begin_configuration()
             .map_err(|error| format!("could not begin macOS display configuration: {error}"))?;
-        if let Err(error) = configure(&target, &reference, &config, layout) {
+        let result = if layout == DisplayLayout::Extend && restore_primary {
+            restore_primary_origin(&target, &others, &config)
+        } else {
+            configure(&target, reference, &config, layout)
+        };
+        if let Err(error) = result {
             let _ = target.cancel_configuration(&config);
             return Err(error.into());
         }
@@ -307,6 +331,39 @@ mod platform {
             .complete_configuration(&config, CGConfigureOption::ConfigureForAppOnly)
             .map_err(|error| format!("could not apply macOS display configuration: {error}"))?;
         Ok(())
+    }
+
+    /// Rebase the existing arrangement on the returning KVM display. Leave
+    /// mirrored displays in their set, since moving them would unmirror them.
+    fn restore_primary_origin(
+        target: &CGDisplay,
+        others: &[CGDisplay],
+        config: &CGDisplayConfigRef,
+    ) -> Result<(), String> {
+        let target_bounds = target.bounds();
+        target
+            .configure_display_mirror_of_display(config, &CGDisplay::null_display())
+            .map_err(|error| format!("could not unmirror macOS display: {error}"))?;
+        for display in others {
+            if display.mirrors_display() != CGDisplay::null_display().id {
+                continue;
+            }
+            let bounds = display.bounds();
+            let x = (bounds.origin.x - target_bounds.origin.x) as i32;
+            let y = (bounds.origin.y - target_bounds.origin.y) as i32;
+            // The reference display of a mirror occupies the same origin.
+            let x = if (x, y) == (0, 0) {
+                target_bounds.size.width as i32
+            } else {
+                x
+            };
+            display
+                .configure_display_origin(config, x, y)
+                .map_err(|error| format!("could not rebase macOS display: {error}"))?;
+        }
+        target
+            .configure_display_origin(config, 0, 0)
+            .map_err(|error| format!("could not restore the primary macOS display: {error}"))
     }
 
     fn configure(
@@ -408,7 +465,11 @@ mod platform {
         ) -> i32;
     }
 
-    pub fn apply_layout(_display_name: &str, layout: DisplayLayout) -> Result<(), Box<dyn Error>> {
+    pub fn apply_layout(
+        _display_name: &str,
+        layout: DisplayLayout,
+        _restore_primary: bool,
+    ) -> Result<(), Box<dyn Error>> {
         let active = Display::all()?
             .into_iter()
             .filter(Display::is_online)
