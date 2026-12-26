@@ -15,6 +15,9 @@
 #include <stdint.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "drmtap.h"
@@ -101,10 +104,13 @@ struct KmsFrame {
   drmtap_frame_info info = {};
 };
 
-// A capture of one display. Its geometry, format and modifier are those of
-// the scanout the pipeline was built for; a grab of another size or format
-// is a new display configuration.
+class KmsCursor;
+
+// A capture of one display. The geometry and fourcc describe the pipeline
+// at open. The buffer format, modifier and size describe the latest grab.
 struct KmsCapture {
+  enum class Formats { Fixed, PackedRgb };
+
   const Drmtap *lib = nullptr;
   drmtap_ctx *ctx = nullptr;
   // The CRTC behind the connector the capture was opened for; 0 when
@@ -113,12 +119,17 @@ struct KmsCapture {
   int width = 0;
   int height = 0;
   uint32_t fourcc = 0;
+  uint32_t buffer_format = 0;
   uint64_t modifier = 0;
   // The modifier the pipeline was built with. While frames carry another, a
   // failed import rebuilds the pipeline.
   uint64_t opened_modifier = 0;
   size_t buffer_size = 0;
+  // Desktop framebuffer from the last successful grab, or 0 before it.
+  uint32_t last_fb = 0;
   std::chrono::steady_clock::time_point next_frame;
+  // When the last framebuffer change ended a wait.
+  std::chrono::steady_clock::time_point last_flip;
   std::chrono::microseconds period{0};
 
   KmsCapture() = default;
@@ -143,14 +154,16 @@ struct KmsCapture {
   // A new rate takes effect at once: a frame due after one period of the
   // new rate comes at that period.
   void set_pacing(int fps);
-  // Sleeps until the next frame is due. Advancing before the work keeps the
-  // period start-to-start; the clamp stops a burst catching up after an
-  // overrun.
-  void wait_for_frame();
+  // Sleeps until the next frame is due, one period after the last. With a
+  // cursor, the next is due a little sooner, and the wait goes on until
+  // the display shows a new framebuffer or cursor, or until the picture is
+  // due anyway.
+  void wait_for_frame(KmsCursor *cursor = nullptr);
   // Grabs the current scanout. Returns KMS_PULL_ENCODED with `frame` held,
   // or, with nothing held, the pull to report: KMS_PULL_SCANOUT_CHANGED for
   // a new display configuration and KMS_PULL_GRAB_FAILED for a failed grab.
-  int32_t grab(KmsFrame &frame);
+  // EGL can import packed RGB frames by their individual formats.
+  int32_t grab(KmsFrame &frame, Formats formats = Formats::Fixed);
   void release(KmsFrame &frame);
   // Reads the current scanout into `out`, which holds `len` bytes, as
   // XRGB8888 rows of width * 4 bytes, with `cursor` drawn on top when it is
@@ -191,14 +204,37 @@ class KmsCursor {
   // object and stays valid until the next read; `out` is not for
   // drmtap_cursor_release.
   int read(const KmsCapture &capture, drmtap_cursor_info &out);
+  // The planes still show `desktop_fb` and the cursor of the last read. A
+  // hint only: a compositor can also draw into the framebuffer it shows.
+  bool same_planes(uint32_t desktop_fb);
+  bool same_desktop(uint32_t desktop_fb);
+  // Looks for a flip away from `desktop_fb` on a thread, until flipped()
+  // ends the watch. A compositor cycles through a few framebuffers, so on a
+  // fast display the ID of the last grab can be on screen again, with a new
+  // picture, by the end of an encode.
+  void watch(uint32_t desktop_fb);
+  // Ends the watch, and tells if the display flipped during it.
+  bool flipped();
 
  private:
+  void run_watch();
   bool bound(uint64_t plane_crtc) const;
   bool load_planes();
+  bool same_cursor();
+  // False on a query failure. A successful read with fb == 0 means hidden.
+  bool cursor_state(uint64_t &fb, int32_t &x, int32_t &y);
   // The framebuffer, CRTC and position of `plane`.
   bool plane_state(uint32_t plane, uint64_t &fb, uint64_t &plane_crtc,
                    int32_t &x, int32_t &y);
   int fetch_image(const KmsCapture &capture);
+
+  std::thread watcher;
+  std::mutex watch_mutex;
+  std::condition_variable watch_changed;
+  // The framebuffer under watch, or 0 for none.
+  uint32_t watched_fb = 0;
+  bool flip_seen = false;
+  bool closing = false;
 
   int fd = -1;
   uint32_t crtc = 0;

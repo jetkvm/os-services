@@ -463,6 +463,10 @@ impl Worker {
         let handle = thread::Builder::new()
             .name("usb-writer".into())
             .spawn(move || {
+                #[cfg(windows)]
+                if let Err(err) = super::raise_thread_priority() {
+                    eprintln!("{err}");
+                }
                 // Encoders stay on the thread that opens them.
                 #[cfg(target_os = "linux")]
                 let mut video = PlatformPipeline::new(pipeline_fault);

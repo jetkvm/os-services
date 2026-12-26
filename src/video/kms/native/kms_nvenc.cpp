@@ -37,6 +37,7 @@ extern "C" {
 }
 
 #include "kms_capture.h"
+#include "stage_timer.h"
 
 #define LOG_MODULE "KMSNVENC"
 #include "log.h"
@@ -78,69 +79,6 @@ class CudaScope {
   bool pushed;
 };
 
-// How long each stage of a frame takes. With OS_SERVICES_KMS_STAGES=1, the
-// p50 and p95 of each stage go to stderr every 5 seconds. Each mark times
-// the stage that ends there, from the previous mark.
-class StageTimer {
- public:
-  enum Stage { PACE, GRAB, CURSOR, DRAW, COPY, ENCODE, TOTAL, COUNT };
-
-  StageTimer() {
-    const char *wanted = getenv("OS_SERVICES_KMS_STAGES");
-    enabled = wanted && wanted[0] == '1';
-    window_started = Clock::now();
-  }
-  void begin_frame() {
-    if (enabled)
-      frame_started = last = Clock::now();
-  }
-  void mark(Stage stage) {
-    if (!enabled)
-      return;
-    auto now = Clock::now();
-    samples[stage].push_back(ms(now - last));
-    last = now;
-  }
-  void end_frame() {
-    if (!enabled)
-      return;
-    samples[TOTAL].push_back(ms(Clock::now() - frame_started));
-    if (Clock::now() - window_started >= std::chrono::seconds(5))
-      report();
-  }
-
- private:
-  using Clock = std::chrono::steady_clock;
-  static double ms(Clock::duration d) {
-    return std::chrono::duration<double, std::milli>(d).count();
-  }
-  void report() {
-    static const char *names[COUNT] = {"pace",  "grab",   "cursor", "draw",
-                                       "copy", "encode", "total"};
-    double seconds = ms(Clock::now() - window_started) / 1000.0;
-    fprintf(stderr, "kms nvenc stages %.1fs frames=%zu fps=%.1f", seconds,
-            samples[TOTAL].size(), double(samples[TOTAL].size()) / seconds);
-    for (int stage = 0; stage < COUNT; ++stage) {
-      auto &values = samples[stage];
-      std::sort(values.begin(), values.end());
-      auto at = [&](double q) {
-        return values.empty()
-                   ? 0.0
-                   : values[std::min(values.size() - 1,
-                                     size_t(q * double(values.size())))];
-      };
-      fprintf(stderr, " %s=%.2f/%.2f", names[stage], at(0.5), at(0.95));
-      values.clear();
-    }
-    fprintf(stderr, " (ms p50/p95)\n");
-    window_started = Clock::now();
-  }
-
-  bool enabled = false;
-  Clock::time_point window_started, frame_started, last;
-  std::vector<double> samples[COUNT];
-};
-
 struct NvencPipeline {
   KmsCapture capture;
   CursorGL gl;
@@ -161,7 +99,7 @@ struct NvencPipeline {
   KmsCursor hw_cursor;
   // The last frame went without the cursor; the log says why once.
   bool cursor_missing = false;
-  StageTimer stages;
+  StageTimer stages{"kms nvenc"};
 };
 
 void destroy(NvencPipeline *self) {
@@ -434,12 +372,12 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
   auto self = static_cast<NvencPipeline *>(handle);
   self->stages.begin_frame();
   self->capture.wait_for_frame();
-  self->stages.mark(StageTimer::PACE);
+  self->stages.mark("pace");
   KmsFrame grabbed;
   int32_t pull = self->capture.grab(grabbed);
   if (pull != KMS_PULL_ENCODED)
     return pull;
-  self->stages.mark(StageTimer::GRAB);
+  self->stages.mark("grab");
   const bool other_modifier = self->capture.other_modifier();
   const uint64_t pts_us =
       std::chrono::duration_cast<std::chrono::microseconds>(
@@ -450,7 +388,7 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
   // the stream goes on.
   drmtap_cursor_info cursor = {};
   int ret = self->hw_cursor.read(self->capture, cursor);
-  self->stages.mark(StageTimer::CURSOR);
+  self->stages.mark("cursor");
   const bool oversize = ret >= 0 && cursor.visible &&
                         (cursor.width > 1024 || cursor.height > 1024);
   const bool drawable = ret >= 0 && !oversize;
@@ -463,7 +401,7 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
       grabbed.desc, self->target, self->capture.width, self->capture.height,
       drawable ? cursor : drmtap_cursor_info{});
   self->capture.release(grabbed);
-  self->stages.mark(StageTimer::DRAW);
+  self->stages.mark("draw");
   if (drawn != CursorGL::Drawn::Ok) {
     if (drawn == CursorGL::Drawn::ImportRefused)
       LOG_ERROR("EGL refused the scanout");
@@ -479,7 +417,7 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
     av_frame_unref(self->frame);
     return -4;
   }
-  self->stages.mark(StageTimer::COPY);
+  self->stages.mark("copy");
   self->frame->pts = int64_t(pts_us);
   self->frame->pict_type = force_idr ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
   ret = avcodec_send_frame(self->encoder, self->frame);
@@ -493,7 +431,7 @@ int32_t kms_nvenc_next(void *handle, KmsPacketCallback callback,
              (self->packet->flags & AV_PKT_FLAG_KEY) ? 1 : 0, pts_us, obj);
     av_packet_unref(self->packet);
   }
-  self->stages.mark(StageTimer::ENCODE);
+  self->stages.mark("encode");
   self->stages.end_frame();
   if (ret == AVERROR(EAGAIN) || ret >= 0)
     return KMS_PULL_ENCODED;

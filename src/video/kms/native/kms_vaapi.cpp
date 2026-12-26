@@ -32,6 +32,7 @@ extern "C" {
 }
 
 #include "kms_capture.h"
+#include "stage_timer.h"
 
 #define LOG_MODULE "KMSVAAPI"
 #include "log.h"
@@ -95,6 +96,8 @@ struct KmsEncoder {
   AVFrame *vaapi_frame = nullptr;
   AVFrame *composited_frame = nullptr;
   CursorVpp cursor;
+  KmsCursor hw_cursor;
+  StageTimer stages{"kms vaapi"};
   // The software encoder when VAAPI has no H.264 encoder, and the frame in
   // memory it reads.
   std::unique_ptr<Openh264> software;
@@ -459,7 +462,8 @@ bool wrap_prime_frame(KmsEncoder *self, const drmtap_dmabuf_desc &desc,
   frame->format = AV_PIX_FMT_DRM_PRIME;
   frame->width = self->capture.width;
   frame->height = self->capture.height;
-  frame->hw_frames_ctx = av_buffer_ref(self->frames_ref);
+  if (desc.format == self->capture.fourcc)
+    frame->hw_frames_ctx = av_buffer_ref(self->frames_ref);
   frame->pts = std::chrono::duration_cast<std::chrono::microseconds>(
                    std::chrono::steady_clock::now().time_since_epoch())
                    .count();
@@ -485,6 +489,8 @@ int32_t encode_in_software(KmsEncoder *self, int32_t force_idr, uint64_t pts_us,
     LOG_ERROR("OpenH264 encode failed: " + std::to_string(ret));
     return -8;
   }
+  self->stages.mark("encode");
+  self->stages.end_frame();
   return KMS_PULL_ENCODED;
 }
 
@@ -544,6 +550,7 @@ void *kms_vaapi_new_encoder(const char *device, uint32_t connector_id, const cha
   self->vaapi_frame = av_frame_alloc();
   self->composited_frame = av_frame_alloc();
   self->download = av_frame_alloc();
+  self->hw_cursor.open(device, self->capture.crtc_id);
   self->capture.start_pacing(self->fps);
   return self;
 }
@@ -598,43 +605,58 @@ int32_t kms_vaapi_next(void *handle, KmsPacketCallback callback,
   if (self->rate_rejected)
     return KMS_PULL_RATE_REJECTED;
 
-  self->capture.wait_for_frame();
+  self->stages.begin_frame();
+  self->capture.wait_for_frame(force_idr ? nullptr : &self->hw_cursor);
+  self->stages.mark("pace");
   KmsFrame grabbed;
-  int32_t pull = self->capture.grab(grabbed);
+  int32_t pull = self->capture.grab(grabbed, KmsCapture::Formats::PackedRgb);
   if (pull != KMS_PULL_ENCODED)
     return pull;
+  self->hw_cursor.watch(self->capture.last_fb);
+  self->stages.mark("grab");
   const bool other_modifier = self->capture.other_modifier();
+  // The filter graph takes the pixel format of the first frame. A frame of
+  // another RGB format goes to the encoder's surface through EGL.
+  const bool mapped = grabbed.desc.format == self->capture.fourcc;
   bool wrapped = wrap_prime_frame(self, grabbed.desc, self->prime_frame);
   self->capture.release(grabbed);
   if (!wrapped)
     return -2;
 
   uint64_t pts_us = uint64_t(self->prime_frame->pts);
-  int ret = av_buffersrc_add_frame_flags(self->source, self->prime_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
-  if (ret < 0) {
-    log_av_error("filter input", ret);
-    return other_modifier ? KMS_PULL_SCANOUT_CHANGED : -5;
-  }
-  ret = av_buffersink_get_frame(self->sink, self->vaapi_frame);
-  if (ret < 0) {
-    if (ret != AVERROR(EAGAIN))
-      log_av_error("filter output", ret);
-    return ret == AVERROR(EAGAIN) ? KMS_PULL_IDLE
-           : other_modifier       ? KMS_PULL_SCANOUT_CHANGED
-                                  : -6;
+  int ret = 0;
+  if (mapped) {
+    ret = av_buffersrc_add_frame_flags(self->source, self->prime_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+    if (ret < 0) {
+      av_frame_unref(self->prime_frame);
+      log_av_error("filter input", ret);
+      return other_modifier ? KMS_PULL_SCANOUT_CHANGED : -5;
+    }
+    ret = av_buffersink_get_frame(self->sink, self->vaapi_frame);
+    if (ret < 0) {
+      av_frame_unref(self->prime_frame);
+      if (ret != AVERROR(EAGAIN))
+        log_av_error("filter output", ret);
+      return ret == AVERROR(EAGAIN) ? KMS_PULL_IDLE
+             : other_modifier       ? KMS_PULL_SCANOUT_CHANGED
+                                    : -6;
+    }
   }
 
+  self->stages.mark("map");
   drmtap_cursor_info cursor = {};
-  ret = self->capture.lib->get_cursor(self->capture.ctx, &cursor);
+  ret = self->hw_cursor.read(self->capture, cursor);
+  self->stages.mark("cursor");
   if (ret >= 0)
-    ret = self->cursor.compose(self->vaapi_frame, self->prime_frame, self->composited_frame, cursor);
-  self->capture.lib->cursor_release(self->capture.ctx, &cursor);
+    ret = self->cursor.compose(mapped ? self->vaapi_frame : nullptr, self->prime_frame,
+                               self->composited_frame, cursor);
   av_frame_unref(self->prime_frame);
   av_frame_unref(self->vaapi_frame);
   if (ret < 0) {
     log_av_error("cursor composition", ret);
-    return other_modifier ? KMS_PULL_SCANOUT_CHANGED : -6;
+    return !mapped || other_modifier ? KMS_PULL_SCANOUT_CHANGED : -6;
   }
+  self->stages.mark("compose");
   if (self->software)
     return encode_in_software(self, force_idr, pts_us, callback, obj);
   self->composited_frame->pict_type =
@@ -646,11 +668,15 @@ int32_t kms_vaapi_next(void *handle, KmsPacketCallback callback,
     log_av_error("encoder submit", ret);
     return self->rate_rejected ? KMS_PULL_RATE_REJECTED : -7;
   }
+  self->stages.mark("submit");
   while ((ret = avcodec_receive_packet(self->encoder, self->packet)) >= 0) {
+    self->stages.mark("encode");
     callback(self->packet->data, self->packet->size,
              (self->packet->flags & AV_PKT_FLAG_KEY) ? 1 : 0, pts_us, obj);
     av_packet_unref(self->packet);
   }
+  self->stages.mark("write");
+  self->stages.end_frame();
   if (ret == AVERROR(EAGAIN) || ret >= 0)
     return KMS_PULL_ENCODED;
   log_av_error("encoder receive", ret);

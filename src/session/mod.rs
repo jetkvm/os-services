@@ -101,7 +101,10 @@ pub fn run(
     capture_stop: &mut CaptureStop,
 ) -> Result<Option<Staged>, Box<dyn Error>> {
     #[cfg(windows)]
-    raise_thread_priority()?;
+    {
+        raise_thread_priority()?;
+        raise_gpu_priority();
+    }
     let startup = Instant::now();
     let (mut session, device) = Session::open(shutdown, installation, capture_stop)?;
     let Session { worker, link } = &mut session;
@@ -460,19 +463,37 @@ fn wait_for_video_config(
     })
 }
 
-/// Runs the streaming thread at high priority, so capture keeps its pace
-/// while the desktop is busy.
+/// Runs the calling thread at high priority, so that capture and encoding
+/// keep their pace while the desktop is busy.
 #[cfg(windows)]
-fn raise_thread_priority() -> Result<(), Box<dyn Error>> {
+pub(crate) fn raise_thread_priority() -> Result<(), Box<dyn Error>> {
     use winapi::um::{
         processthreadsapi::{GetCurrentThread, SetThreadPriority},
         winbase::THREAD_PRIORITY_HIGHEST,
     };
     if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST as i32) } == 0 {
         let error = std::io::Error::last_os_error();
-        return Err(format!("could not raise streaming thread priority: {error}").into());
+        return Err(format!("could not raise the thread priority: {error}").into());
     }
     Ok(())
+}
+
+/// Lets the graphics card run the short work of capture and encoding between
+/// the draw calls of a game that keeps it busy. Windows can refuse it, and
+/// video then waits its turn.
+#[cfg(windows)]
+fn raise_gpu_priority() {
+    use winapi::{shared::ntdef::HANDLE, um::processthreadsapi::GetCurrentProcess};
+    /// D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH.
+    const HIGH: i32 = 4;
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn D3DKMTSetProcessSchedulingPriorityClass(process: HANDLE, class: i32) -> i32;
+    }
+    let status = unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), HIGH) };
+    if status != 0 {
+        eprintln!("the graphics card priority stays normal: status {status:#x}");
+    }
 }
 
 /// Logs how long the session took to reach a startup phase, so the service

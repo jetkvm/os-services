@@ -672,7 +672,7 @@ mod tests {
         let (mut wire, wire_log) = recording_wire();
         let mut pipeline = KmsPipeline::new(FailureSlot::default());
         pipeline.default_kbps = 9_000;
-        let config = quality_config(30_000, 60);
+        let config = quality_config(50_000, 60);
         let mut given = None;
         let kept = pipeline.retarget(
             |fps, kbps| {
@@ -685,8 +685,8 @@ mod tests {
             &mut wire,
         );
         assert_eq!(kept.ok(), Some(true));
-        // The bitrate is capped at twice the default, as at open.
-        assert_eq!(given, Some((60, 18_000)));
+        // The bitrate is capped at four times the default, as at open.
+        assert_eq!(given, Some((60, 36_000)));
         let status = VideoStatus {
             enabled: true,
             layout: DisplayLayout::Mirror,
@@ -696,7 +696,7 @@ mod tests {
             actual_height: 1080,
             native_fps: 120,
             default_kbps: 9_000,
-            target_kbps: 18_000,
+            target_kbps: 36_000,
             maximum_fps: 60,
             error_code: 0,
         };
