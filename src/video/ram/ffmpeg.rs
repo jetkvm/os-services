@@ -278,4 +278,38 @@ mod tests {
             assert!(followups > 0, "{dimensions:?} at {fps} fps stalled");
         }
     }
+
+    #[test]
+    #[ignore = "requires an Intel hardware H.264 encoder"]
+    fn intel_h264_falls_back_when_explicit_level_fails() {
+        let name = CString::new("h264_videotoolbox").unwrap();
+        let (mut y_stride, mut uv_offset, mut uv_stride) = (0, 0, 0);
+        let raw = unsafe {
+            ipkvm_encoder_open(
+                name.as_ptr(),
+                1280,
+                720,
+                30,
+                2_000,
+                99,
+                &mut y_stride,
+                &mut uv_offset,
+                &mut uv_stride,
+            )
+        };
+        assert!(!raw.is_null(), "fallback open should succeed");
+        let mut codec = Codec {
+            raw,
+            layout: Nv12Layout {
+                width: 1280,
+                height: 720,
+                y_stride: y_stride as usize,
+                uv_offset: uv_offset as usize,
+                uv_stride: uv_stride as usize,
+            },
+        };
+        let frame = vec![128; codec.layout.buffer_len()];
+        let packets = codec.encode(&frame, 0).expect("fallback encoder encodes");
+        assert!(packets.iter().any(|packet| packet.key));
+    }
 }

@@ -38,6 +38,13 @@ static int set(void *options, const char *key, const char *value) {
   return ret;
 }
 
+static int set_int(void *options, const char *key, int value) {
+  int ret = av_opt_set_int(options, key, value, 0);
+  if (ret < 0)
+    fprintf(stderr, "encoder option %s=%d refused: %s\n", key, value, av_err2str(ret));
+  return ret;
+}
+
 // The options of each vendor's encoder: rate control that follows the
 // content, no frame held back for lookahead or pipelining, and an IDR for a
 // frame of picture type I.
@@ -118,15 +125,11 @@ void ipkvm_encoder_close(ipkvm_encoder *e) {
   av_free(e);
 }
 
-// Opens the encoder `name` for width x height NV12 frames and writes the NV12
-// layout that encode reads. Returns NULL when the encoder does not open.
-ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int fps, int kbps,
-                                  int h264_level,
-                                  int *y_stride, int *uv_offset, int *uv_stride) {
-  av_log_set_level(AV_LOG_ERROR);
-  const AVCodec *codec = avcodec_find_encoder_by_name(name);
+static ipkvm_encoder *open_encoder(const AVCodec *codec, const char *name, int width, int height,
+                                   int fps, int kbps, int h264_level, int *y_stride,
+                                   int *uv_offset, int *uv_stride) {
   ipkvm_encoder *e = av_mallocz(sizeof *e);
-  if (!codec || !e || width % 2 || height % 2)
+  if (!e)
     goto fail;
   if (!(e->codec = avcodec_alloc_context3(codec)))
     goto fail;
@@ -162,9 +165,8 @@ ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int f
     goto fail;
   // Intel VideoToolbox increases the default reference count at higher
   // levels. A single reference lets its hardware decoder play these levels.
-  if (h264_level &&
-      (av_opt_set_int(c->priv_data, "level", h264_level, 0) < 0 ||
-       set(c->priv_data, "max_ref_frames", "1") < 0))
+  if (h264_level && (set_int(c->priv_data, "level", h264_level) < 0 ||
+                     set(c->priv_data, "max_ref_frames", "1") < 0))
     goto fail;
   int ret = avcodec_open2(c, codec, NULL);
   if (ret < 0) {
@@ -185,6 +187,23 @@ ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int f
 fail:
   ipkvm_encoder_close(e);
   return NULL;
+}
+
+// Opens the encoder `name` for width x height NV12 frames and writes the NV12
+// layout that encode reads. Returns NULL when the encoder does not open.
+ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int fps, int kbps,
+                                  int h264_level, int *y_stride, int *uv_offset, int *uv_stride) {
+  av_log_set_level(AV_LOG_ERROR);
+  const AVCodec *codec = avcodec_find_encoder_by_name(name);
+  if (!codec || width % 2 || height % 2)
+    return NULL;
+  ipkvm_encoder *e = open_encoder(codec, name, width, height, fps, kbps, h264_level, y_stride,
+                                  uv_offset, uv_stride);
+  if (!e && h264_level) {
+    fprintf(stderr, "%s retrying without explicit level or max_ref_frames\n", name);
+    e = open_encoder(codec, name, width, height, fps, kbps, 0, y_stride, uv_offset, uv_stride);
+  }
+  return e;
 }
 
 // Encodes one NV12 frame and hands each packet the encoder has ready to
