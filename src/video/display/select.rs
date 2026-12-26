@@ -9,6 +9,8 @@ pub struct DisplaySelector {
     /// The display the user picked; None for automatic selection.
     requested: Option<String>,
     selected: Option<String>,
+    #[cfg(target_os = "macos")]
+    primary_kvm: Option<String>,
     /// The displays that the log last showed with a selection.
     logged: String,
 }
@@ -18,6 +20,11 @@ impl DisplaySelector {
         Self {
             requested,
             selected: None,
+            #[cfg(target_os = "macos")]
+            primary_kvm: {
+                let main = core_graphics::display::CGDisplay::main().id;
+                is_kvm_display(main).then(|| main.to_string())
+            },
             logged: String::new(),
         }
     }
@@ -96,6 +103,61 @@ impl DisplaySelector {
         };
         Ok(find_online(name)?.map(|display| (display.width(), display.height())))
     }
+
+    /// The window server can see a new display ID after the KVM presents
+    /// another resolution. Only a unique replacement can inherit the role.
+    pub fn restores_primary(&self, name: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.primary_kvm
+                .as_deref()
+                .filter(|previous| *previous != name)
+                .is_some_and(|previous| {
+                    is_primary_replacement(previous, name, &kvm_display_names())
+                })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = name;
+            false
+        }
+    }
+
+    pub fn selected_replaces_primary(&self) -> bool {
+        self.selected
+            .as_deref()
+            .is_some_and(|name| self.restores_primary(name))
+    }
+
+    /// Records the role only once the selected display has settled, so the
+    /// transient primary during a replug cannot erase the previous role.
+    pub fn remember_primary(&mut self, display: &Display) {
+        #[cfg(target_os = "macos")]
+        {
+            self.primary_kvm =
+                (display.is_primary() && is_kvm_display(display.id())).then(|| display.name());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = display;
+    }
+
+    pub fn refresh_primary(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(display) = self
+                .selected
+                .as_deref()
+                .and_then(|name| find_online(name).ok().flatten())
+            {
+                self.remember_primary(&display);
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_primary_replacement(previous: &str, current: &str, kvm_names: &HashSet<String>) -> bool {
+    previous != current && kvm_names.len() == 1 && kvm_names.contains(current)
 }
 
 fn select_index(
@@ -311,6 +373,32 @@ mod tests {
             select_index(None, Some("492"), &displays, &kvm),
             Ok(Some(1))
         );
+    }
+
+    #[test]
+    fn only_a_unique_replacement_inherits_kvm_primary() {
+        let previous = "old-kvm";
+        let replacement = "new-kvm";
+        assert!(is_primary_replacement(
+            previous,
+            replacement,
+            &names(&[replacement])
+        ));
+        assert!(!is_primary_replacement(
+            previous,
+            previous,
+            &names(&[previous])
+        ));
+        assert!(!is_primary_replacement(
+            previous,
+            "rack",
+            &names(&[replacement])
+        ));
+        assert!(!is_primary_replacement(
+            previous,
+            replacement,
+            &names(&[previous, replacement]),
+        ));
     }
 
     #[test]

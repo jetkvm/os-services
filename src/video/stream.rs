@@ -205,9 +205,12 @@ impl VideoStream<'_, '_> {
         // A mode set here changes the display's size, which the check below
         // sees.
         set_due_mode(&mut self.mode_due, self.config);
-        let changed = self.reconfigure || self.selector.selected_mode()? != Some(self.display_size);
+        let changed = self.reconfigure
+            || self.selector.selected_mode()? != Some(self.display_size)
+            || self.selector.selected_replaces_primary();
         self.reconfigure = false;
         if !changed {
+            self.selector.refresh_primary();
             return Ok(true);
         }
         let Some(display) = place_display(
@@ -384,12 +387,15 @@ fn place_display(
         return Ok(None);
     };
     set_due_mode(mode_due, config);
-    if let Err(error) = display::apply_layout(&name, config) {
+    if let Err(error) = display::apply_layout(&name, config, selector.restores_primary(&name)) {
         eprintln!("requested display layout not applied: {error}");
     }
     let Some(display) = wait_for_display(selector, worker, link)? else {
         return Ok(None);
     };
+    if display.name() == name {
+        selector.remember_primary(&display);
+    }
     if !presented {
         return Ok(Some(display));
     }
