@@ -226,6 +226,14 @@ impl RamPipeline {
         self.codecs = Some(codecs);
     }
 
+    fn stream_quality(&self, config: VideoConfig) -> QualityTarget {
+        let mut quality = QualityTarget::from_config(config);
+        if ffmpeg::limits_intel_h264(self.codec) {
+            quality.max_fps = Some(ffmpeg::intel_h264_fps(self.dims, quality.effective_fps()));
+        }
+        quality
+    }
+
     /// A new encoder for the current stream, with `quality`.
     fn open_encoder(&self, quality: QualityTarget) -> Result<VideoEncoder, String> {
         let codecs = self.codecs.as_ref().ok_or("no capture backend attached")?;
@@ -251,8 +259,14 @@ impl RamPipeline {
             self.stages.record_capped(job.capture_wait);
             return false;
         }
-        let scheduled = self.next_emit.unwrap_or(now) + Duration::from_nanos(1_000_000_000 / cap);
-        self.next_emit = Some(scheduled.max(now));
+        let interval = Duration::from_nanos(1_000_000_000 / cap);
+        let scheduled = self.next_emit.unwrap_or(now) + interval;
+        self.next_emit = Some(if ffmpeg::limits_intel_h264(self.codec) {
+            // A catch-up frame can exceed the H.264 level after a stall.
+            now + interval
+        } else {
+            scheduled.max(now)
+        });
         true
     }
 
@@ -350,7 +364,7 @@ impl Pipeline for RamPipeline {
         self.codec = codecs.resolve(request.config.codec);
         self.dims = (request.width, request.height);
         self.drop_newest();
-        self.quality = QualityTarget::from_config(request.config);
+        self.quality = self.stream_quality(request.config);
         let encoder = self
             .open_encoder(self.quality)
             .map_err(|err| self.fault.record(err))?;
@@ -366,7 +380,7 @@ impl Pipeline for RamPipeline {
             bitrate: encoder.bitrate,
             layout: encoder.nv12_layout(),
         };
-        self.encoder = Some(encoder);
+        self.replace_encoder(encoder);
         Ok(configured)
     }
 
@@ -377,7 +391,7 @@ impl Pipeline for RamPipeline {
         config: VideoConfig,
         wire: &mut Wire,
     ) -> Result<bool, WorkerFailure> {
-        let quality = QualityTarget::from_config(config);
+        let quality = self.stream_quality(config);
         let bitrate_only = self.quality.max_fps == quality.max_fps;
         let replacement = match self.encoder.as_mut() {
             Some(active) if bitrate_only => {

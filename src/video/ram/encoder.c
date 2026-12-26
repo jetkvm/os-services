@@ -121,6 +121,7 @@ void ipkvm_encoder_close(ipkvm_encoder *e) {
 // Opens the encoder `name` for width x height NV12 frames and writes the NV12
 // layout that encode reads. Returns NULL when the encoder does not open.
 ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int fps, int kbps,
+                                  int h264_level,
                                   int *y_stride, int *uv_offset, int *uv_stride) {
   av_log_set_level(AV_LOG_ERROR);
   const AVCodec *codec = avcodec_find_encoder_by_name(name);
@@ -158,6 +159,12 @@ ipkvm_encoder *ipkvm_encoder_open(const char *name, int width, int height, int f
   c->color_trc = AVCOL_TRC_SMPTE170M;
   c->profile = named(name, "h264") ? AV_PROFILE_H264_HIGH : AV_PROFILE_HEVC_MAIN;
   if (set_vendor_options(c, name) < 0)
+    goto fail;
+  // Intel VideoToolbox increases the default reference count at higher
+  // levels. A single reference lets its hardware decoder play these levels.
+  if (h264_level &&
+      (av_opt_set_int(c->priv_data, "level", h264_level, 0) < 0 ||
+       set(c->priv_data, "max_ref_frames", "1") < 0))
     goto fail;
   int ret = avcodec_open2(c, codec, NULL);
   if (ret < 0) {
