@@ -90,14 +90,13 @@ func openSignaling(ctx context.Context, w *web, password string) (*signaling, er
 		metadata: make(chan struct{}), answers: make(chan json.RawMessage, 1), refusals: make(chan json.RawMessage, 1),
 	}
 	go s.read(readCtx)
-	go s.ping(readCtx)
+	go s.ping(readCtx, time.NewTicker(pingInterval))
 	return s, nil
 }
 
-// ping sends a "ping" text at each interval until ctx ends or the KVM
+// ping sends a "ping" text at each tick until ctx ends or the KVM
 // closes the WebSocket.
-func (s *signaling) ping(ctx context.Context) {
-	ticker := time.NewTicker(pingInterval)
+func (s *signaling) ping(ctx context.Context, ticker *time.Ticker) {
 	defer ticker.Stop()
 	for {
 		select {
