@@ -28,6 +28,9 @@ This document tells you how to build and test the service.
 2. Run `cargo xtask setup` one time.
 
 `cargo xtask setup` builds FFmpeg with vcpkg. On Linux, it also builds libdrmtap.
+On macOS, run setup and build natively on the target architecture. Local builds
+are available on Apple silicon and Intel Macs. Published macOS releases and
+updates are available for Apple silicon.
 
 ## Build commands
 

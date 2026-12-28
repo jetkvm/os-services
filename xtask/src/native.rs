@@ -27,7 +27,7 @@ pub fn vcpkg_root() -> PathBuf {
 }
 
 pub fn triplet() -> &'static str {
-    vcpkg_layout::triplet(std::env::consts::OS)
+    vcpkg_layout::triplet(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// The vcpkg commit the manifest pins.
@@ -104,6 +104,11 @@ fn tauri_cli_archive() -> (&'static str, &'static str) {
         (
             "cargo-tauri-x86_64-pc-windows-msvc.zip",
             "0743e30a661a35d63339b24cf63828f97ba5389a1d7f13b368a542794dd0a3f3",
+        )
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        (
+            "cargo-tauri-x86_64-apple-darwin.zip",
+            "f10dfcc103ccb79248ca27cb9aff7b8a65499d1b0df79fe0465e8aa0a8e7cbef",
         )
     } else {
         (

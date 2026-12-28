@@ -136,7 +136,12 @@ fn macos(dist: &Path, skip_notarization: bool) -> Result {
     smoke_test(&mut Command::new(
         app.join("Contents/MacOS").join(EXECUTABLE),
     ))?;
-    let archive = dist.join(format!("{}_arm64.app.tar.gz", PRODUCT.replace(' ', "-")));
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let archive = dist.join(format!("{}_{arch}.app.tar.gz", PRODUCT.replace(' ', "-")));
     process::run(
         Command::new("tar")
             .arg("-czf")

@@ -14,12 +14,13 @@ pub fn root(repository: &Path, target_os: &str) -> PathBuf {
     }
 }
 
-/// The vcpkg triplet of a target system, as `std::env::consts::OS` and
-/// CARGO_CFG_TARGET_OS name it.
-pub fn triplet(target_os: &str) -> &'static str {
-    match target_os {
-        "windows" => "x64-windows-static",
-        "linux" => "x64-linux",
-        _ => "arm64-osx",
+/// The vcpkg triplet for the Rust target operating system and architecture.
+pub fn triplet(target_os: &str, target_arch: &str) -> &'static str {
+    match (target_os, target_arch) {
+        ("windows", "x86_64") => "x64-windows-static",
+        ("linux", "x86_64") => "x64-linux",
+        ("macos", "aarch64") => "arm64-osx",
+        ("macos", "x86_64") => "x64-osx",
+        _ => panic!("no vcpkg triplet for {target_arch} {target_os}"),
     }
 }
