@@ -415,6 +415,13 @@ int32_t KmsCapture::snapshot(uint8_t *out, size_t len,
     log_drmtap_error(lib, ctx, "drmtap mapped grab failed");
     return -1;
   }
+  // libdrmtap also succeeds for a linear scanout that the driver exports but
+  // does not let the CPU map.
+  if (!frame.data) {
+    LOG_ERROR("the scanout has no CPU mapping");
+    lib->frame_release(ctx, &frame);
+    return -1;
+  }
   // A scanout of another size is a new display configuration, which the
   // next pull finds.
   const bool fits = int(frame.width) == width && int(frame.height) == height;
