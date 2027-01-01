@@ -1,9 +1,13 @@
-Subject: [PATCH] helper: export linear scanouts as a DMA-BUF
+Subject: [PATCH] export linear scanouts as a DMA-BUF
 
 The helper sent the pixels of a linear scanout over its socket, except on
 virtio-gpu. drmtap_grab_desc() accepts only a DMA-BUF, so capture failed on
 each such display, as with Xorg on an Intel Arc GPU. The pixels stay the
 fallback for a driver that cannot export the buffer.
+
+A mapped grab now gets a linear scanout as a DMA-BUF too. When the CPU cannot
+map it, the library returned success without pixels; it now reads it back
+with EGL, as it does for a tiled scanout.
 
 diff --git a/helper/drmtap-helper.c b/helper/drmtap-helper.c
 --- a/helper/drmtap-helper.c
@@ -40,3 +44,26 @@ diff --git a/helper/drmtap-helper.c b/helper/drmtap-helper.c
       * dumb-map the framebuffer in this process and send the pixels directly. */
      struct drm_mode_map_dumb map = {0};
      map.handle = gem_handle;
+diff --git a/src/drm_grab.c b/src/drm_grab.c
+--- a/src/drm_grab.c
++++ b/src/drm_grab.c
+@@ -1413,8 +1413,8 @@
+     }
+ 
+     /* Linear 8-bit framebuffer: no deswizzle needed (unless a virgl readback is
+-     * forced — see force_egl above). */
+-    if (is_linear && !force_egl) {
++     * forced — see force_egl above). Without a CPU mapping, EGL reads it back. */
++    if (data && is_linear && !force_egl) {
+         return 0;
+     }
+ 
+@@ -1493,7 +1493,7 @@
+      * than dereference a NULL source. */
+     if (!data) {
+         drmtap_set_error(ctx,
+-            "tiled scanout has no CPU mapping and EGL detile is unavailable");
++            "scanout has no CPU mapping and EGL readback is unavailable");
+         return -ENOTSUP;
+     }
+ 
