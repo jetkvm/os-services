@@ -40,7 +40,7 @@ class CursorVpp {
         !ok(vaCreateContext(display, config, width, height, VA_PROGRESSIVE,
                             nullptr, 0, &context), "create cursor VPP context"))
       return AVERROR(EIO);
-    rgb_frames = make_frames(source->device_ref, AV_PIX_FMT_BGRA, width, height);
+    rgb_frames = make_frames(source->device_ref, rgb_format(source->device_ref), width, height);
     rgb = av_frame_alloc();
     if (!rgb_frames || !rgb || !gl.init(render_node)) {
       LOG_ERROR("cursor EGL initialization failed");
@@ -131,6 +131,18 @@ class CursorVpp {
       return true;
     LOG_ERROR(std::string(operation) + ": " + vaErrorStr(status));
     return false;
+  }
+
+  // FFmpeg refuses a format that the driver does not list. Intel's i965
+  // driver lists no format with alpha, which the encoder does not need.
+  static AVPixelFormat rgb_format(AVBufferRef *device) {
+    AVHWFramesConstraints *constraints = av_hwdevice_get_hwframe_constraints(device, nullptr);
+    bool alpha = false;
+    for (auto format = constraints ? constraints->valid_sw_formats : nullptr;
+         format && *format != AV_PIX_FMT_NONE; ++format)
+      alpha = alpha || *format == AV_PIX_FMT_BGRA;
+    av_hwframe_constraints_free(&constraints);
+    return alpha ? AV_PIX_FMT_BGRA : AV_PIX_FMT_BGR0;
   }
 
   static AVBufferRef *make_frames(AVBufferRef *device, AVPixelFormat format,
