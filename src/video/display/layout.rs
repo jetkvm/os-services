@@ -201,6 +201,7 @@ mod platform {
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
+    use crate::video::display::Display;
     use core_graphics::display::{
         kCGDisplayShowDuplicateLowResolutionModes, kDisplayModeDefaultFlag, CFArrayGetCount,
         CFArrayGetValueAtIndex, CFDictionaryRef, CFRelease, CGConfigureDisplayWithDisplayMode,
@@ -318,24 +319,42 @@ mod platform {
         let target_id = display_name
             .parse::<u32>()
             .map_err(|_| format!("invalid macOS display id: {display_name}"))?;
-        let active = CGDisplay::active_displays()
-            .map_err(|error| format!("could not enumerate macOS displays: {error}"))?;
+        // macOS counts only one display of a mirror set as active, so the
+        // other ones are found among the online displays.
+        let online: Vec<CGDisplay> = Display::all()?
+            .iter()
+            .map(|display| CGDisplay::new(display.id()))
+            .collect();
         let target = CGDisplay::new(target_id);
-        if !active.contains(&target_id) || !select::is_kvm_display(target_id) {
-            return Err(format!("{display_name} is not an active KVM display").into());
+        if !online.iter().any(|display| display.id == target_id)
+            || !select::is_kvm_display(target_id)
+        {
+            return Err(format!("{display_name} is not an online KVM display").into());
         }
-        let Some(reference) = active
-            .into_iter()
-            .filter(|id| *id != target_id)
-            .map(CGDisplay::new)
+        let Some(reference) = online
+            .iter()
+            .filter(|display| display.id != target_id)
             .min_by_key(|display| !display.is_main())
         else {
             return Ok(());
         };
+        // macOS chooses which display of a mirror set is the source, and that
+        // can be the KVM display.
+        let mirrored: Vec<CGDisplay> = online
+            .iter()
+            .filter(|display| match display.mirrors_display() {
+                0 => false,
+                source => display.id == target_id || source == target_id,
+            })
+            .copied()
+            .collect();
+        if layout == DisplayLayout::Mirror && !mirrored.is_empty() {
+            return Ok(());
+        }
         let config = target
             .begin_configuration()
             .map_err(|error| format!("could not begin macOS display configuration: {error}"))?;
-        if let Err(error) = configure(&target, &reference, &config, layout) {
+        if let Err(error) = configure(&target, reference, &mirrored, &config, layout) {
             let _ = target.cancel_configuration(&config);
             return Err(error.into());
         }
@@ -348,6 +367,7 @@ mod platform {
     fn configure(
         target: &CGDisplay,
         reference: &CGDisplay,
+        mirrored: &[CGDisplay],
         config: &CGDisplayConfigRef,
         layout: DisplayLayout,
     ) -> Result<(), String> {
@@ -356,10 +376,22 @@ mod platform {
                 .configure_display_mirror_of_display(config, reference)
                 .map_err(|error| format!("could not mirror macOS display: {error}")),
             DisplayLayout::Extend => {
-                target
-                    .configure_display_mirror_of_display(config, &CGDisplay::null_display())
-                    .map_err(|error| format!("could not unmirror macOS display: {error}"))?;
+                for display in mirrored {
+                    display
+                        .configure_display_mirror_of_display(config, &CGDisplay::null_display())
+                        .map_err(|error| format!("could not unmirror macOS display: {error}"))?;
+                }
                 let bounds = reference.bounds();
+                // The display at the origin of the desktop is the main one.
+                if mirrored.iter().any(|display| display.id == reference.id) {
+                    reference
+                        .configure_display_origin(
+                            config,
+                            bounds.origin.x as i32,
+                            bounds.origin.y as i32,
+                        )
+                        .map_err(|error| format!("could not position macOS display: {error}"))?;
+                }
                 target
                     .configure_display_origin(
                         config,
