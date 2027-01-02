@@ -87,6 +87,18 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 	if _, ok := installerSuffix[system]; !ok {
 		return "", fmt.Errorf("no build for system %q", system)
 	}
+	var prebuilt string
+	var installer []byte
+	if config.Prebuilt != "" {
+		// Read before the cleanup, because the folder can be out itself.
+		var err error
+		if prebuilt, err = onlyInstaller(config.Prebuilt, system); err != nil {
+			return "", err
+		}
+		if installer, err = os.ReadFile(prebuilt); err != nil {
+			return "", err
+		}
+	}
 	if err := os.RemoveAll(out); err != nil {
 		return "", err
 	}
@@ -100,8 +112,7 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 	defer logFile.Close()
 	switch {
 	case config.Prebuilt != "":
-		// A copy, because pick can rename the installer.
-		err = os.CopyFS(out, os.DirFS(config.Prebuilt))
+		err = os.WriteFile(filepath.Join(out, filepath.Base(prebuilt)), installer, 0o755)
 	case config.Docker && system == "linux":
 		err = docker(ctx, root, out, logFile)
 	case config.SSH != "" && config.Dir != "":
@@ -299,6 +310,25 @@ func pick(out, system string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no %s installer in %s", system, out)
+}
+
+// onlyInstaller is the one installer for system in dir. With two, an old
+// download could take the place of the build under test.
+func onlyInstaller(dir, system string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), installerSuffix[system]) {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("want one %s installer in %s, found %d: %s", system, dir, len(names), strings.Join(names, ", "))
+	}
+	return filepath.Join(dir, names[0]), nil
 }
 
 func runWithInput(ctx context.Context, login, script string, input io.Reader, log io.Writer) error {

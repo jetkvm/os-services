@@ -94,7 +94,7 @@ Put the USB/IP targets first and a cable target last. The last target then check
 - `docker`: builds Linux on this computer with the `Dockerfile` of the repository, as CI does.
 - `ssh` and `dir`: sends the tree to a build machine, runs `cargo xtask setup` and `cargo xtask package` there with the environment of CI, and gets `dist/`. The folder keeps its `target/` between builds, so a second build takes approximately one minute.
 - `dir` is a folder only for builds. Each build deletes the contents of the folder, except `target/`. A build starts only in a new or empty folder, or in a folder with the file `.os-services-e2e-build`, which the first build writes. A build does not start in the home folder, in a folder that contains the home folder, or in a path with `..`.
-- `prebuilt`: uses the installer in this folder on this computer, and builds nothing. Use it to test an installer that CI built. The checks still come from the checkout, so get the installer of the same commit.
+- `prebuilt`: uses the one installer in this folder on this computer, and builds nothing. Use it to test an installer that CI built. The checks still come from the checkout, so get the installer of the same commit.
 - `signing_identity`: on macOS, the identity that signs the app. The Screen Recording permission stays only while the signature stays the same. Use the same identity for each build, and give the permission one time.
 - `keychain` and `keychain_password`: the keychain that holds the identity. An SSH session cannot use a keychain that a different session unlocked, so the build unlocks it. Use a keychain only for builds, not the login keychain.
 

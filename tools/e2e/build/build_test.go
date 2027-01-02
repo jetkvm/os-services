@@ -258,3 +258,33 @@ func TestPrebuiltInstallerIsCopied(t *testing.T) {
 		t.Errorf("the original is gone: %v", err)
 	}
 }
+
+func TestPrebuiltFolderCanBeTheOutputFolder(t *testing.T) {
+	out := t.TempDir()
+	prebuilt := filepath.Join(out, "linux")
+	if err := os.Mkdir(prebuilt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prebuilt, "a.AppImage"), []byte("installer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installers, err := All(context.Background(), t.TempDir(), out, map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(installers["linux"]); err != nil || string(content) != "installer" {
+		t.Errorf("the installer has %q, %v", content, err)
+	}
+}
+
+func TestPrebuiltFolderWithTwoInstallersIsRefused(t *testing.T) {
+	prebuilt := t.TempDir()
+	for _, name := range []string{"0.4.7.AppImage", "0.4.8.AppImage"} {
+		if err := os.WriteFile(filepath.Join(prebuilt, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := All(context.Background(), t.TempDir(), t.TempDir(), map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf); err == nil {
+		t.Error("no error")
+	}
+}
