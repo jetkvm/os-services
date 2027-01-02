@@ -236,3 +236,25 @@ func TestReceiveScriptDeletesOnlyInABuildFolder(t *testing.T) {
 		t.Errorf("target/cache: got %q, want it kept", content)
 	}
 }
+
+func TestPrebuiltInstallerIsCopied(t *testing.T) {
+	prebuilt := t.TempDir()
+	source := filepath.Join(prebuilt, "IP KVM-setup.exe")
+	if err := os.WriteFile(source, []byte("installer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	installers, err := All(context.Background(), t.TempDir(), out, map[string]Config{"windows": {Prebuilt: prebuilt}}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(out, "windows", "IP-KVM-setup.exe"); installers["windows"] != want {
+		t.Errorf("installer is %q, want %q", installers["windows"], want)
+	}
+	if content, err := os.ReadFile(installers["windows"]); err != nil || string(content) != "installer" {
+		t.Errorf("the copy has %q, %v", content, err)
+	}
+	if _, err := os.Stat(source); err != nil {
+		t.Errorf("the original is gone: %v", err)
+	}
+}
