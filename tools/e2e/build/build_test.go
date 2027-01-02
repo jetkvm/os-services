@@ -259,21 +259,23 @@ func TestPrebuiltInstallerIsCopied(t *testing.T) {
 	}
 }
 
-func TestPrebuiltFolderCanBeTheOutputFolder(t *testing.T) {
-	out := t.TempDir()
-	prebuilt := filepath.Join(out, "linux")
-	if err := os.Mkdir(prebuilt, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(prebuilt, "a.AppImage"), []byte("installer"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	installers, err := All(context.Background(), t.TempDir(), out, map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if content, err := os.ReadFile(installers["linux"]); err != nil || string(content) != "installer" {
-		t.Errorf("the installer has %q, %v", content, err)
+func TestPrebuiltFolderInTheOutputFolderIsRefused(t *testing.T) {
+	for _, folder := range []string{"linux", "linux/download"} {
+		out := t.TempDir()
+		prebuilt := filepath.Join(out, folder)
+		if err := os.MkdirAll(prebuilt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		source := filepath.Join(prebuilt, "a.AppImage")
+		if err := os.WriteFile(source, []byte("installer"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := All(context.Background(), t.TempDir(), out, map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf); err == nil {
+			t.Errorf("%s: no error", folder)
+		}
+		if _, err := os.Stat(source); err != nil {
+			t.Errorf("%s: the original is gone: %v", folder, err)
+		}
 	}
 }
 

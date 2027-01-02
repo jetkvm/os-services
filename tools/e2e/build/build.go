@@ -88,14 +88,9 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 		return "", fmt.Errorf("no build for system %q", system)
 	}
 	var prebuilt string
-	var installer []byte
 	if config.Prebuilt != "" {
-		// Read before the cleanup, because the folder can be out itself.
 		var err error
-		if prebuilt, err = onlyInstaller(config.Prebuilt, system); err != nil {
-			return "", err
-		}
-		if installer, err = os.ReadFile(prebuilt); err != nil {
+		if prebuilt, err = onlyInstaller(config.Prebuilt, out, system); err != nil {
 			return "", err
 		}
 	}
@@ -112,7 +107,7 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 	defer logFile.Close()
 	switch {
 	case config.Prebuilt != "":
-		err = os.WriteFile(filepath.Join(out, filepath.Base(prebuilt)), installer, 0o755)
+		err = copyFile(prebuilt, filepath.Join(out, filepath.Base(prebuilt)))
 	case config.Docker && system == "linux":
 		err = docker(ctx, root, out, logFile)
 	case config.SSH != "" && config.Dir != "":
@@ -313,8 +308,25 @@ func pick(out, system string) (string, error) {
 }
 
 // onlyInstaller is the one installer for system in dir. With two, an old
-// download could take the place of the build under test.
-func onlyInstaller(dir, system string) (string, error) {
+// download could take the place of the build under test. It refuses a dir in
+// out, because a build deletes the contents of out.
+func onlyInstaller(dir, out, system string) (string, error) {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	// out does not exist before the first build, and then dir is not in it.
+	if real, err := filepath.EvalSymlinks(out); err == nil {
+		if out, err = filepath.Abs(real); err != nil {
+			return "", err
+		}
+		if dir, err = filepath.Abs(dir); err != nil {
+			return "", err
+		}
+		if inside, err := filepath.Rel(out, dir); err == nil && filepath.IsLocal(inside) {
+			return "", fmt.Errorf("the prebuilt folder %s is in the output folder %s, which a build clears", dir, out)
+		}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
@@ -329,6 +341,14 @@ func onlyInstaller(dir, system string) (string, error) {
 		return "", fmt.Errorf("want one %s installer in %s, found %d: %s", system, dir, len(names), strings.Join(names, ", "))
 	}
 	return filepath.Join(dir, names[0]), nil
+}
+
+func copyFile(from, to string) error {
+	content, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(to, content, 0o755)
 }
 
 func runWithInput(ctx context.Context, login, script string, input io.Reader, log io.Writer) error {
