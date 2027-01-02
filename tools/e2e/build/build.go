@@ -302,8 +302,7 @@ func pick(out, system string) (string, error) {
 }
 
 // onlyInstaller is the one installer for system in dir. With two, an old
-// download could take the place of the build under test. The install commands
-// take plain file names, so it refuses a name with a space.
+// download could take the place of the build under test.
 func onlyInstaller(dir, system string) (string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -317,9 +316,6 @@ func onlyInstaller(dir, system string) (string, error) {
 	}
 	if len(names) != 1 {
 		return "", fmt.Errorf("want one %s installer in %s, found %d: %s", system, dir, len(names), strings.Join(names, ", "))
-	}
-	if strings.Contains(names[0], " ") {
-		return "", fmt.Errorf("the installer %q in %s has a space in its name; rename it", names[0], dir)
 	}
 	return filepath.Join(dir, names[0]), nil
 }

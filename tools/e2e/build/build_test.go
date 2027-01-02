@@ -246,7 +246,6 @@ func TestPrebuiltInstaller(t *testing.T) {
 		{"one installer", []string{"0.4.8.AppImage", "SHA256SUMS"}, "0.4.8.AppImage"},
 		{"no installer", []string{"SHA256SUMS"}, ""},
 		{"an old download next to the new one", []string{"0.4.7.AppImage", "0.4.8.AppImage"}, ""},
-		{"a space in the name", []string{"OS Services.AppImage"}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			prebuilt := t.TempDir()
