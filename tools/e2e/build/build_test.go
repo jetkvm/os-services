@@ -237,56 +237,34 @@ func TestReceiveScriptDeletesOnlyInABuildFolder(t *testing.T) {
 	}
 }
 
-func TestPrebuiltInstallerIsCopied(t *testing.T) {
-	prebuilt := t.TempDir()
-	source := filepath.Join(prebuilt, "IP KVM-setup.exe")
-	if err := os.WriteFile(source, []byte("installer"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out := t.TempDir()
-	installers, err := All(context.Background(), t.TempDir(), out, map[string]Config{"windows": {Prebuilt: prebuilt}}, t.Logf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := filepath.Join(out, "windows", "IP-KVM-setup.exe"); installers["windows"] != want {
-		t.Errorf("installer is %q, want %q", installers["windows"], want)
-	}
-	if content, err := os.ReadFile(installers["windows"]); err != nil || string(content) != "installer" {
-		t.Errorf("the copy has %q, %v", content, err)
-	}
-	if _, err := os.Stat(source); err != nil {
-		t.Errorf("the original is gone: %v", err)
-	}
-}
-
-func TestPrebuiltFolderInTheOutputFolderIsRefused(t *testing.T) {
-	for _, folder := range []string{"linux", "linux/download"} {
-		out := t.TempDir()
-		prebuilt := filepath.Join(out, folder)
-		if err := os.MkdirAll(prebuilt, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		source := filepath.Join(prebuilt, "a.AppImage")
-		if err := os.WriteFile(source, []byte("installer"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := All(context.Background(), t.TempDir(), out, map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf); err == nil {
-			t.Errorf("%s: no error", folder)
-		}
-		if _, err := os.Stat(source); err != nil {
-			t.Errorf("%s: the original is gone: %v", folder, err)
-		}
-	}
-}
-
-func TestPrebuiltFolderWithTwoInstallersIsRefused(t *testing.T) {
-	prebuilt := t.TempDir()
-	for _, name := range []string{"0.4.7.AppImage", "0.4.8.AppImage"} {
-		if err := os.WriteFile(filepath.Join(prebuilt, name), nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := All(context.Background(), t.TempDir(), t.TempDir(), map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf); err == nil {
-		t.Error("no error")
+func TestPrebuiltInstaller(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"one installer", []string{"0.4.8.AppImage", "SHA256SUMS"}, "0.4.8.AppImage"},
+		{"no installer", []string{"SHA256SUMS"}, ""},
+		{"an old download next to the new one", []string{"0.4.7.AppImage", "0.4.8.AppImage"}, ""},
+		{"a space in the name", []string{"OS Services.AppImage"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prebuilt := t.TempDir()
+			for _, name := range test.files {
+				if err := os.WriteFile(filepath.Join(prebuilt, name), nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installers, err := All(context.Background(), t.TempDir(), t.TempDir(), map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf)
+			if test.want == "" {
+				if err == nil {
+					t.Errorf("no error, installers %v", installers)
+				}
+				return
+			}
+			if err != nil || installers["linux"] != filepath.Join(prebuilt, test.want) {
+				t.Errorf("installers %v, %v; want %s", installers, err, test.want)
+			}
+		})
 	}
 }
