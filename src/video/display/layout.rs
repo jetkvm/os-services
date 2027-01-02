@@ -331,10 +331,14 @@ mod platform {
         {
             return Err(format!("{display_name} is not an online KVM display").into());
         }
+        let shares_mirror_set = |display: &CGDisplay| {
+            display.mirrors_display() == target_id || target.mirrors_display() == display.id
+        };
         let Some(reference) = online
             .iter()
             .filter(|display| display.id != target_id)
-            .min_by_key(|display| !display.is_main())
+            .filter(|display| display.is_active() || shares_mirror_set(display))
+            .min_by_key(|display| (!shares_mirror_set(display), !display.is_main()))
         else {
             return Ok(());
         };
