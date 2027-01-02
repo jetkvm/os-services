@@ -236,3 +236,34 @@ func TestReceiveScriptDeletesOnlyInABuildFolder(t *testing.T) {
 		t.Errorf("target/cache: got %q, want it kept", content)
 	}
 }
+
+func TestPrebuiltInstaller(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"one installer", []string{"0.4.8.AppImage", "SHA256SUMS"}, "0.4.8.AppImage"},
+		{"no installer", []string{"SHA256SUMS"}, ""},
+		{"an old download next to the new one", []string{"0.4.7.AppImage", "0.4.8.AppImage"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prebuilt := t.TempDir()
+			for _, name := range test.files {
+				if err := os.WriteFile(filepath.Join(prebuilt, name), nil, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installers, err := All(context.Background(), t.TempDir(), t.TempDir(), map[string]Config{"linux": {Prebuilt: prebuilt}}, t.Logf)
+			if test.want == "" {
+				if err == nil {
+					t.Errorf("no error, installers %v", installers)
+				}
+				return
+			}
+			if err != nil || installers["linux"] != filepath.Join(prebuilt, test.want) {
+				t.Errorf("installers %v, %v; want %s", installers, err, test.want)
+			}
+		})
+	}
+}

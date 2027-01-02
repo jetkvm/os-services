@@ -1,6 +1,7 @@
 // Package build builds the installers of a local checkout for each system:
 // Linux in the repository's Docker build on this computer, Windows and macOS
-// on build machines over SSH. The working tree is what gets built, with
+// on build machines over SSH. It can also take installers that are already
+// built, for example by CI. The working tree is what gets built, with
 // changes that are not committed.
 package build
 
@@ -32,6 +33,9 @@ type Config struct {
 	// tree; the folder keeps its target/ between builds.
 	SSH string `json:"ssh,omitempty"`
 	Dir string `json:"dir,omitempty"`
+	// Prebuilt is a folder on this computer with one installer that is
+	// already built.
+	Prebuilt string `json:"prebuilt,omitempty"`
 	// SigningIdentity signs a macOS build with a keychain identity, so that
 	// the test Mac keeps its privacy permissions from one build to the next.
 	SigningIdentity string `json:"signing_identity,omitempty"`
@@ -83,6 +87,9 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 	if _, ok := installerSuffix[system]; !ok {
 		return "", fmt.Errorf("no build for system %q", system)
 	}
+	if config.Prebuilt != "" {
+		return onlyInstaller(config.Prebuilt, system)
+	}
 	if err := os.RemoveAll(out); err != nil {
 		return "", err
 	}
@@ -100,7 +107,7 @@ func one(ctx context.Context, root, out, system string, config Config) (string, 
 	case config.SSH != "" && config.Dir != "":
 		err = remote(ctx, root, out, system, config, logFile)
 	default:
-		err = fmt.Errorf("the build entry needs docker (Linux) or ssh and dir")
+		err = fmt.Errorf("the build entry needs prebuilt, docker (Linux) or ssh and dir")
 	}
 	if err != nil {
 		return "", err
@@ -292,6 +299,25 @@ func pick(out, system string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no %s installer in %s", system, out)
+}
+
+// onlyInstaller is the one installer for system in dir. With two, an old
+// download could take the place of the build under test.
+func onlyInstaller(dir, system string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	var names []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), installerSuffix[system]) {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("want one %s installer in %s, found %d: %s", system, dir, len(names), strings.Join(names, ", "))
+	}
+	return filepath.Join(dir, names[0]), nil
 }
 
 func runWithInput(ctx context.Context, login, script string, input io.Reader, log io.Writer) error {
